@@ -66,6 +66,95 @@ On the SD card, into `/switch/fnxf_xiii/assets`:
 2. Copy the contents of Disc 2, skipping every file that is already there under the same name.
 2. Copy the contents of Disc 3, skipping every file that is already there under the same name.
 
+Full file tree expected:
+```
+switch
+└── fnxf_xiii
+    ├── assets
+    │   ├── default.xex
+    │   ├── nxeart
+    │   └── white_data
+    │       ├── img.key
+    │       ├── movie
+    │       │   ├── z000_us.x360.wmp
+    │       │   ├── z002_us.x360.wmp
+    │       │   ├── z003_us.x360.wmp
+    │       │   ├── z004_us.x360.wmp
+    │       │   ├── z006_us.x360.wmp
+    │       │   ├── z008_us.x360.wmp
+    │       │   ├── z010_us.x360.wmp
+    │       │   ├── z015_us.x360.wmp
+    │       │   ├── z016_us.x360.wmp
+    │       │   ├── z017_us.x360.wmp
+    │       │   ├── z018_us.x360.wmp
+    │       │   ├── z019_us.x360.wmp
+    │       │   ├── z020_us.x360.wmp
+    │       │   ├── z021_us.x360.wmp
+    │       │   ├── z022_us.x360.wmp
+    │       │   ├── z024_us.x360.wmp
+    │       │   ├── z027_us.x360.wmp
+    │       │   └── z029_us.x360.wmp
+    │       ├── sys
+    │       │   ├── filelist_scru.x360.bin
+    │       │   ├── filelistu.x360.bin
+    │       │   ├── white_imgu.x360.bin
+    │       │   └── white_scru.x360.bin
+    │       └── zone
+    │           ├── white_z000u_img2.x360.bin
+    │           ├── white_z002u_img.x360.bin
+    │           ├── white_z002u_img2.x360.bin
+    │           ├── white_z003u_img.x360.bin
+    │           ├── white_z003u_img2.x360.bin
+    │           ├── white_z004u_img.x360.bin
+    │           ├── white_z004u_img2.x360.bin
+    │           ├── white_z006u_img.x360.bin
+    │           ├── white_z006u_img2.x360.bin
+    │           ├── white_z008u_img.x360.bin
+    │           ├── white_z008u_img2.x360.bin
+    │           ├── white_z010u_img.x360.bin
+    │           ├── white_z010u_img2.x360.bin
+    │           ├── white_z015u_img.x360.bin
+    │           ├── white_z015u_img2.x360.bin
+    │           ├── white_z016u_img.x360.bin
+    │           ├── white_z016u_img2.x360.bin
+    │           ├── white_z017u_img.x360.bin
+    │           ├── white_z017u_img2.x360.bin
+    │           ├── white_z018u_img.x360.bin
+    │           ├── white_z018u_img2.x360.bin
+    │           ├── white_z019u_img.x360.bin
+    │           ├── white_z019u_img2.x360.bin
+    │           ├── white_z020u_img.x360.bin
+    │           ├── white_z020u_img2.x360.bin
+    │           ├── white_z021u_img.x360.bin
+    │           ├── white_z021u_img2.x360.bin
+    │           ├── white_z022u_img.x360.bin
+    │           ├── white_z022u_img2.x360.bin
+    │           ├── white_z023u_img.x360.bin
+    │           ├── white_z023u_img2.x360.bin
+    │           ├── white_z024u_img.x360.bin
+    │           ├── white_z024u_img2.x360.bin
+    │           ├── white_z026u_img.x360.bin
+    │           ├── white_z026u_img2.x360.bin
+    │           ├── white_z027u_img.x360.bin
+    │           ├── white_z027u_img2.x360.bin
+    │           ├── white_z029u_img.x360.bin
+    │           ├── white_z029u_img2.x360.bin
+    │           ├── white_z030u_img.x360.bin
+    │           ├── white_z030u_img2.x360.bin
+    │           ├── white_z105u_img.x360.bin
+    │           ├── white_z105u_img2.x360.bin
+    │           ├── white_z106u_img.x360.bin
+    │           └── white_z106u_img2.x360.bin
+    ├── fnxf_xiii_o3_lto.nro
+    ├── fnxf_xiii_o3_lto.sym
+    ├── lang
+    │   └── pl.zip
+    └── shaders
+        ├── fnxf_xiii_uam_paths.txt
+        ├── fnxf_xiii_variants_release.txt
+        └── pipeline_list_release.txt
+```
+
 The first start compiles the game's shaders on the console. It should take 30-40 minutes to finish. Game will push additional shaders via executable on first run, it is advised to go to gameplay part, immediately close game and boot game again. You should get additional 400 shaders precompiled. 
 
 ## Language packs
