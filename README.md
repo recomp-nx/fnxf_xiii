@@ -150,7 +150,7 @@ switch
     ├── lang
     │   └── pl.zip
     └── shaders
-        ├── fnxf_xiii_uam_paths.txt
+        ├── fnxf_xiii_uam_paths_release.txt
         ├── fnxf_xiii_variants_release.txt
         └── pipeline_list_release.txt
 ```
