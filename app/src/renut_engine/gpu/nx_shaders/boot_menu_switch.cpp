@@ -18,13 +18,25 @@
 //   Upscaler       Lanczos (fnxf_xiii_renut_upscale_filter 1) or FSR 1 (3) where the picture is enlarged, bilinear (4)
 //                  where it is reduced or kept (2026-11-08: Bilinear is no longer a choice of its own).
 //                  At 1280x720 the upscale draw is 1:1: the row shows Off (bilinear does the copy).
-// fnxf_xiii (2026-11-07): the main page is Language, Handheld settings, Docked settings, Achievements, Reset, Start; the
+// fnxf_xiii (2026-11-07): the main page is Language, Handheld settings, Docked settings, Achievements, Reset, Start (since
+// 2026-12-02 with Shared graphics settings after Docked settings, see below); the
 // rows above (Frame interval to Upscaler) are on each mode's page, Resolution also 1600x900 and 1920x1080
 // (fnxf_xiii_render_height). Docked on a 1080p TV the output is 1920x1080 (render/graphics_options.cpp), except with a
 // 1280x720 scene. The page of the mode the console starts
 // the game in (Reverse-NX's when its overlay rules) is applied; the output follows docking live.
-// Settings file: fnxf_xiii_settings.ini next to the NRO, "key = value" lines (language, interval, resolution, aa,
-// upscaler). Applied at every start, over fnxf_xiii.toml's values of the same options.
+// fnxf_xiii (2026-12-02): Anti-aliasing and Upscaler are no longer on the two modes' pages but on a page of their own,
+// "Shared graphics settings", below Docked settings: one choice for both modes (the user: the page applied is the
+// start's and docking in play does not change it, so FSR 3.1 chosen for the dock alone never ran after docking; one
+// anti-aliasing for both also leaves the pre-pass one set of shader forms). The modes' pages keep Frame interval,
+// Resolution and Dynamic resolution.
+// fnxf_xiii (2026-12-02, later): the modes' pages follow the console in play (the user: "make docked/handheld
+// separate settings working when docking/undocking"). Apply hands both pages to renut_engine/console_mode.h; the
+// mode is read once a frame and its page's frame interval, resolution and dynamic resolution rule from that frame
+// on (render/dynamic_resolution.cpp). The game's scene has one size for the whole run: the larger of the two pages'
+// resolutions (fnxf_xiii_render_height); the page with the smaller one draws its part of it.
+// Settings file: fnxf_xiii_settings.ini next to the NRO, "key = value" lines (language, aa, upscaler, and for each
+// mode handheld_ / docked_ interval, resolution, dynres). Applied at every start, over fnxf_xiii.toml's values of
+// the same options.
 // fnxf_xiii (2026-10-28): an Achievements row opens a page of two lists, the unlocked achievements and all of them
 // (the locked ones dimmed), on the background without the logo. The names come from <user data>/achievements/
 // names.toml, which the game writes at each start from default.xex (backend/achievement_popup.cpp: none before the
@@ -57,6 +69,7 @@
 #include <rex/system/flags.h>  // user_language
 #include <rex/ui/switch_saltynx.h>  // fnxf_xiii (2026-11-07): Reverse-NX's mode (BaseMode)
 
+#include "renut_engine/console_mode.h"  // fnxf_xiii (2026-12-02): both modes' pages for the run
 #include "renut_engine/gpu/fnxf_xiii_renut_tuning.h"  // NextToExecutable
 #include "renut_engine/gpu/nx_shaders/early_exit.h"
 #include "renut_engine/gpu/nx_shaders/prepass_screen.h"
@@ -93,10 +106,6 @@ namespace {
 struct Profile {
   int interval = 2;   // 1-4
   int resolution = 0; // kResolutions: 0 = 1024x576, 1 = 1280x720, 2 = 1600x900, 3 = 1920x1080
-  int aa = 1;         // 0 off, 1 MSAA 2x, 2 MSAA 4x, 3 MSAA 8x, 4 FSR 3.1 (kAaFsr3)
-  // 1 Lanczos (the default), 2 FSR 1: each where the picture is enlarged, bilinear where it is reduced or kept
-  // (render/draw.cpp). 2026-11-08: no Bilinear choice any more (a file's "bilinear" reads as Lanczos).
-  int upscaler = 1;
   // fnxf_xiii (2026-11-07): dynamic resolution (fnxf_xiii_drs): 0 off, else its lowest height in percent of the
   // Resolution's (fnxf_xiii_drs_min; kDynresChoices). 2026-11-08: the player picks the lowest. 2026-11-09: off by
   // default (the defaults are the game's own: 1024x576, MSAA 2x, Lanczos, no dynamic resolution).
@@ -107,8 +116,14 @@ constexpr const char *kModeKeys[] = {"handheld", "docked"};
 
 struct Settings {
   int language = 0;   // index into Choices() (kLanguages, then the language packs)
-  Profile mode[2];    // kHandheld, kDocked: the one of the mode the console starts the game in is applied
+  Profile mode[2];    // kHandheld, kDocked: the one of the mode the console is in rules (2026-12-02: in play too, console_mode.h)
+  // fnxf_xiii (2026-12-02): the Shared graphics settings page, for both modes (each mode's own until then).
+  int aa = 1;         // 0 off, 1 MSAA 2x, 2 MSAA 4x, 3 MSAA 8x, 4 FSR 3.1 (kAaFsr3)
+  // 1 Lanczos (the default), 2 FSR 1: each where the picture is enlarged, bilinear where it is reduced or kept
+  // (render/draw.cpp). 2026-11-08: no Bilinear choice any more (a file's "bilinear" reads as Lanczos).
+  int upscaler = 1;
 };
+constexpr int kShared = 2;  // the Shared graphics settings page (after kHandheld and kDocked)
 
 
 struct Language {
@@ -175,6 +190,7 @@ struct Strings {
   const char *note_up_down_tv;  // fnxf_xiii (2026-11-07): the Docked page at 1920x1080 (scaled down on a 720p TV)
   const char *sub_footer;
   const char *dynres, *on, *note_dynres;  // fnxf_xiii (2026-11-07): the Dynamic resolution row
+  const char *shared, *note_shared;       // fnxf_xiii (2026-12-02): the Shared graphics settings row and page
 };
 constexpr Strings kStrings[] = {
     {   // English
@@ -206,6 +222,7 @@ constexpr Strings kStrings[] = {
         "Up / Down: choose \xC2\xB7 Left / Right: change \xC2\xB7 B: back",
         "Dynamic resolution", "On",
         "Lowers the 3D resolution in gameplay (down to the % shown) to keep the frame rate. Off: never.",
+        "Shared graphics settings", "Graphics used in both modes: anti-aliasing and the upscaler.",
     },
     {   // Deutsch
         "Einstellungen", "Sprache", "Bildintervall", "Auflösung", "Kantenglättung",
@@ -236,6 +253,7 @@ constexpr Strings kStrings[] = {
         "Oben / Unten: auswählen \xC2\xB7 Links / Rechts: ändern \xC2\xB7 B: zurück",
         "Dynamische Auflösung", "An",
         "Senkt die 3D-Auflösung im Spiel (bis zum gezeigten %), um die Bildrate zu halten. Aus: nie.",
+        "Gemeinsame Grafikeinstellungen", "Grafik für beide Modi: Kantenglättung und Hochskalierung.",
     },
     {   // Français
         "Paramètres", "Langue", "Intervalle d'image", "Résolution", "Anticrénelage",
@@ -268,6 +286,8 @@ constexpr Strings kStrings[] = {
         "Haut / Bas : choisir \xC2\xB7 Gauche / Droite : modifier \xC2\xB7 B : retour",
         "Résolution dynamique", "Activée",
         "Baisse la résolution 3D en jeu (jusqu'au % indiqué) pour tenir la fréquence d'images. Désactivée : jamais.",
+        "Paramètres graphiques communs",
+        "Graphismes utilisés dans les deux modes : anticrénelage et mise à l'échelle.",
     },
     {   // Español
         "Ajustes", "Idioma", "Intervalo de fotogramas", "Resolución", "Suavizado de bordes",
@@ -299,6 +319,7 @@ constexpr Strings kStrings[] = {
         "Arriba / Abajo: elegir \xC2\xB7 Izquierda / Derecha: cambiar \xC2\xB7 B: volver",
         "Resolución dinámica", "Activada",
         "Baja la resolución 3D en el juego (hasta el % indicado) para mantener los fps. Desactivada: nunca.",
+        "Ajustes gráficos comunes", "Gráficos usados en ambos modos: suavizado de bordes y escalado.",
     },
     {   // Italiano
         "Impostazioni", "Lingua", "Intervallo fotogrammi", "Risoluzione", "Anti-aliasing",
@@ -330,6 +351,7 @@ constexpr Strings kStrings[] = {
         "Su / Giù: scegli \xC2\xB7 Sinistra / Destra: cambia \xC2\xB7 B: indietro",
         "Risoluzione dinamica", "Attivata",
         "Abbassa la risoluzione 3D in gioco (fino alla % indicata) per mantenere il frame rate. Disattivata: mai.",
+        "Impostazioni grafiche comuni", "Grafica usata in entrambe le modalità: anti-aliasing e upscaling.",
     },
 };
 
@@ -435,6 +457,7 @@ void BuildChoices() {
         {"menu_note_up_tv", &Strings::note_up_tv}, {"menu_note_up_down_tv", &Strings::note_up_down_tv},
         {"menu_sub_footer", &Strings::sub_footer},
         {"menu_dynres", &Strings::dynres}, {"menu_on", &Strings::on}, {"menu_note_dynres", &Strings::note_dynres},
+        {"menu_shared", &Strings::shared}, {"menu_note_shared", &Strings::note_shared},  // fnxf_xiii (2026-12-02)
     };
     for (const Field &f : kFields) {
       auto it = p.port.find(f.key);
@@ -491,6 +514,11 @@ bool Load(Settings &s) {
   FILE *f = std::fopen(SettingsPath().c_str(), "r");
   if (!f)
     return false;
+  // fnxf_xiii (2026-12-02): "aa" and "upscaler" are the Shared page's (no prefix). A file of before has them for each
+  // mode (handheld_aa, docked_aa, ...): the Handheld page's then, the Docked page's where the file has only that one,
+  // and FSR 3.1 when either page had it; a line without a prefix, when the file has one, goes before them.
+  int old_aa[2] = {-1, -1}, old_upscaler[2] = {-1, -1};
+  bool shared_aa = false, shared_upscaler = false;
   char line[256];
   while (std::fgets(line, sizeof(line), f)) {
     const std::string l = Trim(line);
@@ -510,12 +538,36 @@ bool Load(Settings &s) {
     // fnxf_xiii (2026-11-07): "handheld_aa", "docked_aa", ...; a key without the prefix (the files before the two
     // pages) sets both modes.
     int first = kHandheld, last = kDocked;
+    bool prefixed = false;
     for (int m = 0; m < 2; m++) {
       const std::string prefix = std::string(kModeKeys[m]) + "_";
       if (key.compare(0, prefix.size(), prefix) == 0) {
         key = key.substr(prefix.size());
         first = last = m;
+        prefixed = true;
       }
+    }
+    if (key == "aa") {
+      const int aa = value == "smaa" ? 1 : IndexOf(kAaKeys, kAaCount, value, -1);  // "smaa": the removed option (MSAA 2x)
+      if (aa < 0) {
+        // unknown: the default stays
+      } else if (prefixed) {
+        old_aa[first] = aa;
+      } else {
+        s.aa = aa;
+        shared_aa = true;
+      }
+      continue;
+    }
+    if (key == "upscaler") {
+      const int upscaler = value == "fsr1" ? 2 : 1;  // fnxf_xiii (2026-11-08): "bilinear" and "off" (older files) are Lanczos
+      if (prefixed) {
+        old_upscaler[first] = upscaler;
+      } else {
+        s.upscaler = upscaler;
+        shared_upscaler = true;
+      }
+      continue;
     }
     for (int m = first; m <= last; m++) {
       Profile &p = s.mode[m];
@@ -523,16 +575,26 @@ bool Load(Settings &s) {
         p.interval = std::clamp(std::atoi(value.c_str()), 1, 4);
       } else if (key == "resolution") {
         p.resolution = IndexOf(kResolutions, kResolutionCount, value, 0);
-      } else if (key == "aa") {
-        p.aa = value == "smaa" ? 1 : IndexOf(kAaKeys, kAaCount, value, p.aa);  // "smaa": the removed option (MSAA 2x)
-      } else if (key == "upscaler") {
-        p.upscaler = value == "fsr1" ? 2 : 1;  // fnxf_xiii (2026-11-08): "bilinear" and "off" (older files) are Lanczos
       } else if (key == "dynres") {
         p.dynres = DynresFromText(value);  // fnxf_xiii (2026-11-07; a percent since 2026-11-08)
       }
     }
   }
   std::fclose(f);
+  if (!shared_aa) {
+    if (old_aa[kHandheld] == kAaFsr3 || old_aa[kDocked] == kAaFsr3)
+      s.aa = kAaFsr3;
+    else if (old_aa[kHandheld] >= 0)
+      s.aa = old_aa[kHandheld];
+    else if (old_aa[kDocked] >= 0)
+      s.aa = old_aa[kDocked];
+  }
+  if (!shared_upscaler) {
+    if (old_upscaler[kHandheld] >= 0)
+      s.upscaler = old_upscaler[kHandheld];
+    else if (old_upscaler[kDocked] >= 0)
+      s.upscaler = old_upscaler[kDocked];
+  }
   return true;
 }
 
@@ -549,13 +611,13 @@ void Save(const Settings &s) {
                "# menu again; delete this file to see it at the next start.\n"
                "language = %s\n",
                g_choices[s.language].key.c_str());
+  std::fprintf(f, "aa = %s\nupscaler = %s\n", kAaKeys[s.aa], kUpscalerKeys[s.upscaler]);  // fnxf_xiii (2026-12-02): shared
   for (int m = 0; m < 2; m++) {
     const Profile &p = s.mode[m];
     const char *k = kModeKeys[m];
     const std::string dynres = p.dynres ? std::to_string(p.dynres) : std::string("off");
-    std::fprintf(f, "%s_interval = %d\n%s_resolution = %s\n%s_aa = %s\n%s_upscaler = %s\n%s_dynres = %s\n", k,
-                 p.interval, k, kResolutions[p.resolution], k, kAaKeys[p.aa], k, kUpscalerKeys[p.upscaler], k,
-                 dynres.c_str());
+    std::fprintf(f, "%s_interval = %d\n%s_resolution = %s\n%s_dynres = %s\n", k, p.interval, k,
+                 kResolutions[p.resolution], k, dynres.c_str());
   }
   std::fclose(f);
   std::remove(path.c_str());
@@ -567,8 +629,9 @@ void Save(const Settings &s) {
 // always; at 1280x720 and 1600x900 docked only, where a 1080p TV gets a 1920x1080 output the picture is upscaled to
 // (1280x720: by the scan-out, backend/present.cpp; 1600x900: by the game's upscale draw); at 1920x1080 never.
 // fnxf_xiii (2026-11-08): and with dynamic resolution at every resolution (the lowered picture is enlarged).
-bool UpscalerUsable(const Profile &p, int mode) {
-  return p.aa != 4 &&
+// fnxf_xiii (2026-12-02): 'aa' the Shared page's.
+bool UpscalerUsable(int aa, const Profile &p, int mode) {
+  return aa != kAaFsr3 &&
          (p.resolution == 0 || p.dynres != 0 || (mode == 1 && (p.resolution == 1 || p.resolution == 2)));
 }
 
@@ -583,36 +646,61 @@ bool DockedNow() {
 
 // fnxf_xiii (2026-11-21): which anti-aliasing the two modes' pages ask for: bit 0 a page with FSR 3.1, bit 1 one without
 // (-1: Apply not run). The shader pre-pass compiles for both pages, not only the one this start applies.
+// fnxf_xiii (2026-12-02): one anti-aliasing for both modes now (the Shared page): 1 with FSR 3.1, 2 without, never 3.
 int g_fsr3_modes = -1;
 
 void Apply(const Settings &settings) {
-  g_fsr3_modes = ((settings.mode[kHandheld].aa == kAaFsr3 || settings.mode[kDocked].aa == kAaFsr3) ? 1 : 0) |
-                 ((settings.mode[kHandheld].aa != kAaFsr3 || settings.mode[kDocked].aa != kAaFsr3) ? 2 : 0);
+  g_fsr3_modes = settings.aa == kAaFsr3 ? 1 : 2;
+  const int aa = settings.aa;
   const bool docked = DockedNow();
   const Profile &s = settings.mode[docked ? kDocked : kHandheld];
   const Choice &language = g_choices[settings.language];
   REXCVAR_SET(user_language, language.xbox);
   REXCVAR_SET(fnxf_xiii_lang, language.pack);  // fnxf_xiii (2026-10-25): a language pack, or none
-  REXCVAR_SET(fnxf_xiii_frame_interval, REXCVAR_GET(fnxf_xiii_diag_game_frame_lock) ? 0 : int32_t(s.interval));
+  const bool game_lock = REXCVAR_GET(fnxf_xiii_diag_game_frame_lock);
+  REXCVAR_SET(fnxf_xiii_frame_interval, game_lock ? 0 : int32_t(s.interval));
   REXCVAR_SET(fnxf_xiii_render_720p, false);
-  REXCVAR_SET(fnxf_xiii_render_height, kResolutionHeights[s.resolution]);  // fnxf_xiii (2026-11-07): up to 1920x1080
-  REXCVAR_SET(fnxf_xiii_diag_msaa_off, s.aa == 0 || s.aa == kAaFsr3);  // FSR 3.1 reads single-sampled targets
-  REXCVAR_SET(fnxf_xiii_fsr3, int32_t(s.aa == kAaFsr3));
-  REXCVAR_SET(fnxf_xiii_msaa_samples, kAaSamples[s.aa]);
+  // fnxf_xiii (2026-12-02): the scene at the larger of the two pages' resolutions (was the start mode's page's): the
+  // game makes its scene once, and the mode with the smaller one draws its part of it (render/dynamic_resolution.cpp).
+  const int scene = std::max(settings.mode[kHandheld].resolution, settings.mode[kDocked].resolution);
+  REXCVAR_SET(fnxf_xiii_render_height, kResolutionHeights[scene]);  // fnxf_xiii (2026-11-07): up to 1920x1080
+  REXCVAR_SET(fnxf_xiii_diag_msaa_off, aa == 0 || aa == kAaFsr3);  // FSR 3.1 reads single-sampled targets
+  REXCVAR_SET(fnxf_xiii_fsr3, int32_t(aa == kAaFsr3));
+  REXCVAR_SET(fnxf_xiii_msaa_samples, kAaSamples[aa]);
   // The Upscaler where it means something (UpscalerUsable), else bilinear (a 1:1 or downscaling draw: render/draw.cpp
   // uses the bilinear shader for those anyway).
-  const int32_t filter = !UpscalerUsable(s, docked ? kDocked : kHandheld) ? 4
-                         : s.upscaler == 2 ? 3 : 1;
+  // fnxf_xiii (2026-12-02): where it means something in either mode (the option is read once; in the mode where
+  // nothing is enlarged the draws take the bilinear shader by their own sizes).
+  const bool usable = UpscalerUsable(aa, settings.mode[kHandheld], kHandheld) ||
+                      UpscalerUsable(aa, settings.mode[kDocked], kDocked);
+  const int32_t filter = !usable ? 4 : settings.upscaler == 2 ? 3 : 1;
   REXCVAR_SET(fnxf_xiii_renut_upscale_filter, filter);
   REXCVAR_SET(fnxf_xiii_drs, int32_t(s.dynres != 0));  // fnxf_xiii (2026-11-07): render/dynamic_resolution.cpp
   if (s.dynres)
     REXCVAR_SET(fnxf_xiii_drs_min, int32_t(s.dynres));  // fnxf_xiii (2026-11-08): the lowest height the player chose
-  REXLOG_INFO("[menu] settings ({} mode): language {} (Xbox language {}), frame interval {}, resolution {}, "
-              "anti-aliasing {}, upscaler {} (fnxf_xiii_renut_upscale_filter {}), dynamic resolution {}",
-              docked ? "docked" : "handheld", language.key, language.xbox, s.interval, kResolutions[s.resolution],
-              kAa[s.aa],
-              s.aa == kAaFsr3 ? "FSR 3.1" : !UpscalerUsable(s, docked ? kDocked : kHandheld) ? "bilinear" : kUpscalers[s.upscaler],
-              filter, s.dynres ? fmt::format("down to {}%", s.dynres) : std::string("off"));
+  // fnxf_xiii (2026-12-02): both pages for the run (the two options above are the start mode's, read only without them).
+  auto page = [&](const Profile &p) {
+    fnxf_xiii::console_mode::Page out;
+    out.interval = game_lock ? 0 : p.interval;
+    out.height = kResolutionHeights[p.resolution];
+    out.dynres = p.dynres;
+    return out;
+  };
+  fnxf_xiii::console_mode::SetPages(page(settings.mode[kHandheld]), page(settings.mode[kDocked]), docked);
+  REXLOG_INFO("[menu] settings ({} mode now): language {} (Xbox language {}), anti-aliasing {}, upscaler {} "
+              "(fnxf_xiii_renut_upscale_filter {}), the scene {}",
+              docked ? "docked" : "handheld", language.key, language.xbox, kAa[aa],
+              aa == kAaFsr3 ? "FSR 3.1" : !usable ? "bilinear" : kUpscalers[settings.upscaler], filter,
+              kResolutions[scene]);
+  for (int m = 0; m < 2; ++m) {
+    const Profile &p = settings.mode[m];
+    if (p.dynres)
+      REXLOG_INFO("[menu] {} page: frame interval {}, resolution {}, dynamic resolution down to {}%", kModeKeys[m],
+                  p.interval, kResolutions[p.resolution], p.dynres);
+    else
+      REXLOG_INFO("[menu] {} page: frame interval {}, resolution {}, dynamic resolution off", kModeKeys[m], p.interval,
+                  kResolutions[p.resolution]);
+  }
 }
 
 // fnxf_xiii (2026-10-28): the achievement lists' data (see the top of the file).
@@ -779,10 +867,15 @@ std::string IntervalText(const Strings &t, int n) {
   return text;
 }
 
-enum Row { kRowLanguage, kRowHandheld, kRowDocked, kRowAchievements, kRowReset, kRowStart, kRowCount };
+enum Row { kRowLanguage, kRowHandheld, kRowDocked, kRowShared, kRowAchievements, kRowReset, kRowStart, kRowCount };
 // fnxf_xiii (2026-11-07): the rows of a mode's settings page.
+// fnxf_xiii (2026-12-02): a mode's page has Frame interval, Resolution and Dynamic resolution; the Shared page
+// (kShared) Anti-aliasing and Upscaler.
 enum SubRow { kSubInterval, kSubResolution, kSubAa, kSubUpscaler, kSubDynres };
-int SubRowCount(int) { return 5; }
+constexpr SubRow kModeRows[] = {kSubInterval, kSubResolution, kSubDynres};
+constexpr SubRow kSharedRows[] = {kSubAa, kSubUpscaler};
+int SubRowCount(int sub) { return sub == kShared ? 2 : 3; }
+SubRow SubRowAt(int sub, int index) { return sub == kShared ? kSharedRows[index] : kModeRows[index]; }
 
 // Returns false when the software was closed from HOME.
 bool ShowMenu(Settings &s, PadState &pad) {
@@ -802,6 +895,7 @@ bool ShowMenu(Settings &s, PadState &pad) {
     Framebuffer &fb = sfb.fb;
     int selected = kRowLanguage;  // the first row (not "Start the game": A held at start opens the menu)
     // fnxf_xiii (2026-11-07): a mode's settings page open (kHandheld / kDocked), -1 none; its selected row.
+    // fnxf_xiii (2026-12-02): or kShared, the Shared graphics settings page.
     int sub = -1, sub_selected = 0;
     int docked_now = DockedNow() ? kDocked : kHandheld;
     // fnxf_xiii (2026-10-28): 0 the settings, 1 the achievements page (its two lists), 2 a list (list_all: every one).
@@ -852,7 +946,7 @@ bool ShowMenu(Settings &s, PadState &pad) {
       if (sub >= 0) {
         if (down & HidNpadButton_Plus)
           break;
-        Profile &p = s.mode[sub];
+        Profile &p = s.mode[sub == kShared ? kHandheld : sub];  // (a mode's rows only: the Shared page has none of them)
         const int n = SubRowCount(sub);
         if (down & HidNpadButton_AnyUp)
           sub_selected = (sub_selected + n - 1) % n;
@@ -860,14 +954,16 @@ bool ShowMenu(Settings &s, PadState &pad) {
           sub_selected = (sub_selected + 1) % n;
         const int step = (down & HidNpadButton_AnyRight) ? 1 : (down & HidNpadButton_AnyLeft) ? -1 : 0;
         if (step) {
-          switch (sub_selected) {
+          switch (SubRowAt(sub, sub_selected)) {
           case kSubInterval: p.interval = (p.interval - 1 + 4 + step) % 4 + 1; break;
           case kSubResolution: p.resolution = (std::min(p.resolution, kResolutionMenuCount - 1) + kResolutionMenuCount + step) %
                                              kResolutionMenuCount; break;
-          case kSubAa: p.aa = (p.aa + kAaCount + step) % kAaCount; break;
+          case kSubAa: s.aa = (s.aa + kAaCount + step) % kAaCount; break;
           case kSubUpscaler:
-            if (UpscalerUsable(p, sub))
-              p.upscaler = p.upscaler == 2 ? 1 : 2;  // fnxf_xiii (2026-11-08): Lanczos or FSR 1
+            // fnxf_xiii (2026-12-02): for both modes: changed whatever one mode's resolution makes of it (it is used
+            // where the picture is enlarged); not with FSR 3.1, which upscales itself.
+            if (s.aa != kAaFsr3)
+              s.upscaler = s.upscaler == 2 ? 1 : 2;  // fnxf_xiii (2026-11-08): Lanczos or FSR 1
             break;
           case kSubDynres:  // fnxf_xiii (2026-11-07; the lowest height since 2026-11-08)
             p.dynres = kDynresChoices[(DynresIndex(p.dynres) + kDynresCount + step) % kDynresCount];
@@ -915,8 +1011,9 @@ bool ShowMenu(Settings &s, PadState &pad) {
       if ((down & HidNpadButton_Plus) || ((down & HidNpadButton_A) && selected == kRowStart))
         break;
       // fnxf_xiii (2026-11-07): a mode's settings page.
-      if ((down & HidNpadButton_A) && (selected == kRowHandheld || selected == kRowDocked)) {
-        sub = selected == kRowHandheld ? kHandheld : kDocked;
+      // fnxf_xiii (2026-12-02): or the Shared graphics settings page.
+      if ((down & HidNpadButton_A) && (selected == kRowHandheld || selected == kRowDocked || selected == kRowShared)) {
+        sub = selected == kRowHandheld ? kHandheld : selected == kRowDocked ? kDocked : kShared;
         sub_selected = 0;
         dirty = true;
       }
@@ -955,38 +1052,36 @@ bool ShowMenu(Settings &s, PadState &pad) {
       if (have_fb && drawn < 2 && sub >= 0) {
         // fnxf_xiii (2026-11-07): a mode's settings page.
         const Strings &t = g_choices[s.language].strings;
-        const Profile &p = s.mode[sub];
         MenuText m;
-        m.title = sub == kDocked ? t.docked : t.handheld;
-        m.rows.push_back({t.interval, IntervalText(t, p.interval), true});
-        m.rows.push_back({t.resolution, kResolutions[p.resolution], true});
-        m.rows.push_back({t.aa, p.aa == 0 ? t.off : kAa[p.aa], true});
-        const char *upscaler = kUpscalers[p.upscaler == 2 ? 2 : 1];
-        const bool usable = UpscalerUsable(p, sub);
-        m.rows.push_back({t.upscaler,
-                          p.aa == kAaFsr3 ? kAa[kAaFsr3]
-                          : usable        ? upscaler
-                          : p.resolution == 1 ? t.off
-                                              : t.bilinear,
-                          usable});
-        // fnxf_xiii (2026-11-07): off, or the range from its lowest height (2026-11-08).
-        m.rows.push_back({t.dynres, p.dynres ? std::to_string(p.dynres) + "% \xE2\x80\x93 100%" : std::string(t.off), true});
+        if (sub == kShared) {
+          // fnxf_xiii (2026-12-02): the Shared graphics settings page: Anti-aliasing and Upscaler, for both modes. The
+          // Upscaler row no longer follows one mode's resolution (Off / Bilinear where that mode would not enlarge the
+          // picture: note_up_720, note_up_hi, note_up_tv, note_up_down_tv and bilinear are not shown any more); its
+          // note says where it is used.
+          m.title = t.shared;
+          m.rows.push_back({t.aa, s.aa == 0 ? t.off : kAa[s.aa], true});
+          m.rows.push_back({t.upscaler, s.aa == kAaFsr3 ? kAa[kAaFsr3] : kUpscalers[s.upscaler == 2 ? 2 : 1],
+                            s.aa != kAaFsr3});
+        } else {
+          const Profile &p = s.mode[sub];
+          m.title = sub == kDocked ? t.docked : t.handheld;
+          m.rows.push_back({t.interval, IntervalText(t, p.interval), true});
+          m.rows.push_back({t.resolution, kResolutions[p.resolution], true});
+          // fnxf_xiii (2026-11-07): off, or the range from its lowest height (2026-11-08).
+          m.rows.push_back({t.dynres, p.dynres ? std::to_string(p.dynres) + "% \xE2\x80\x93 100%" : std::string(t.off), true});
+        }
         m.selected = sub_selected;
-        switch (sub_selected) {
+        switch (SubRowAt(sub, sub_selected)) {
         case kSubInterval: m.note = t.note_interval; break;
-        case kSubResolution:
+        case kSubResolution: {
+          const Profile &p = s.mode[sub];
           m.note = p.resolution == 3 ? t.note_res_1080 : p.resolution == 2 ? t.note_res_900
                    : p.resolution ? t.note_res_720 : t.note_res_576;
           break;
-        case kSubAa: m.note = p.aa == 0 ? t.note_aa_off : p.aa == kAaFsr3 ? t.note_aa_fsr3 : t.note_aa_msaa; break;
+        }
+        case kSubAa: m.note = s.aa == 0 ? t.note_aa_off : s.aa == kAaFsr3 ? t.note_aa_fsr3 : t.note_aa_msaa; break;
         case kSubUpscaler:
-          if (p.aa == kAaFsr3)
-            m.note = t.note_up_fsr3;
-          else if (!usable)
-            m.note = p.resolution == 1 ? t.note_up_720 : sub == kDocked ? t.note_up_down_tv : t.note_up_hi;
-          else
-            m.note = std::string(p.upscaler == 2 ? t.note_up_fsr1 : t.note_up_lanczos) +
-                     (p.resolution != 0 && !p.dynres ? t.note_up_tv : "");
+          m.note = s.aa == kAaFsr3 ? t.note_up_fsr3 : s.upscaler == 2 ? t.note_up_fsr1 : t.note_up_lanczos;
           break;
         case kSubDynres: m.note = t.note_dynres; break;
         default: break;
@@ -1060,6 +1155,7 @@ bool ShowMenu(Settings &s, PadState &pad) {
         m.rows.push_back({t.language, g_choices[s.language].name, true});
         m.rows.push_back({t.handheld, "", true});  // fnxf_xiii (2026-11-07)
         m.rows.push_back({t.docked, "", true});
+        m.rows.push_back({t.shared, "", true});  // fnxf_xiii (2026-12-02)
         m.rows.push_back({g_choices[s.language].ach.row, "", true});  // fnxf_xiii (2026-10-28)
         m.rows.push_back({t.reset, "", true});
         m.rows.push_back({t.start, "", true});
@@ -1072,6 +1168,7 @@ bool ShowMenu(Settings &s, PadState &pad) {
         case kRowDocked:
           m.note = std::string(t.note_docked) + (docked_now == kDocked ? t.current : "");
           break;
+        case kRowShared: m.note = t.note_shared; break;  // fnxf_xiii (2026-12-02)
         case kRowAchievements: m.note = g_choices[s.language].ach.note_row; break;
         case kRowReset: m.note = t.note_reset; break;
         default: m.note = t.note_start; break;
