@@ -12,10 +12,12 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include "renut_engine/console_mode.h"  // fnxf_xiii (2026-12-02): the console's mode and its page
 #include "renut_engine/display_sync.h"
 #include "renut_engine/frame_interval.h"
 #include "renut_engine/gpu/backend/backend.h"
 #include "renut_engine/gpu/render/render_scale.h"
+#include "renut_engine/gpu/render/surfaces.h"  // fnxf_xiii (2026-12-02): BumpSurfaceEpochLocked
 
 REXCVAR_DEFINE_INT32(fnxf_xiii_drs, 0, "Game/Enhancements",
                      "Dynamic resolution (2026-11-07): the scene drawn at a lower resolution while the GPU would not "
@@ -74,8 +76,29 @@ constexpr auto kMemory = std::chrono::seconds(3);
 // pause screen and menus none.
 constexpr uint32_t kDrsSceneDraws = 4;  // a frame of 3D gameplay draws ~50-140 geometry draws (the field, save 97)
 
+// fnxf_xiii (2026-12-02): a console mode's part of the levels (console_mode.h: the boot menu's page of the mode). The
+// scene's targets have the size of the larger of the two pages' resolutions; a page with the smaller one draws from
+// level 'top' (its own resolution) down, the other from level 0. Without dynamic resolution on a page 'bottom' is
+// 'top': the one level, and with both 0 nothing of this runs in that mode ('on' false), as at a start without it.
+struct ModeRange {
+  bool on = false;  // dynamic resolution's machinery runs in this mode
+  int top = 0;      // the level of the page's resolution
+  int bottom = 0;   // the lowest level the page allows
+};
+
 struct State {
   int fixed = 0;      // fnxf_xiii_diag_drs_fixed
+  // fnxf_xiii (2026-12-02): [0] handheld, [1] docked; the mode this frame is drawn in and DrsOn's answer for it (set
+  // at the frame's start); 'mode_changes' counts the changes for OnGpuFrame, which forgets what it measured then.
+  ModeRange mode[2];
+  std::atomic<int> docked{0};
+  std::atomic<bool> on{false};
+  std::atomic<uint32_t> mode_changes{0};
+  uint32_t ctl_changes = 0;  // OnGpuFrame's: the mode_changes it has seen
+  // fnxf_xiii (2026-12-02): the 2D screens' targets have the scene's size (a 1280x720 scene: the game's menus and HUD
+  // are 1280x720): a frame that is not 3D gameplay is then drawn at level 0 in every mode (at a mode's 'top' the
+  // menus and the title would be drawn smaller and scaled up). Otherwise at the mode's 'top'.
+  bool flat = true;
   // fnxf_xiii (2026-11-08): this frame's scene draws (DrsNoteSceneDraw), and whether the frame is 3D gameplay (the last
   // frame had enough of them): the frames the GPU times arrive for later, kept by their order.
   uint32_t scene_draws = 0;
@@ -118,34 +141,86 @@ float BudgetMs() {
   return float(refresh_ms * double(std::max(vblanks, 1u)));
 }
 
-bool Setup() {
-  if (g.big_m)
+// fnxf_xiii (2026-12-02): a mode's range. 'page_h' the page's resolution (the scene's own when it is not below it
+// by whole levels), 'pct' its dynamic resolution (0 off, else the lowest height in percent of the page's), 'm_out'
+// the lowest height in units of 9 lines.
+ModeRange RangeOf(uint32_t scene_h, uint32_t page_h, int pct, int &m_out) {
+  ModeRange r;
+  int m = g.big_m;
+  if (page_h >= 90 && page_h < scene_h && (scene_h - page_h) % uint32_t(9 * kStep) == 0)
+    m = int(page_h / 9);
+  r.top = std::min((g.big_m - m) / kStep, kMaxLevels);
+  int min_m = m;
+  if (pct) {
+    min_m = (m * std::clamp(pct, 50, 100) + 99) / 100;
+    min_m += (g.big_m - min_m) % kStep;  // a level of the steps from M (the page's own is one)
+    min_m = std::clamp(min_m, 1, m);
+  }
+  r.bottom = std::max(std::min((g.big_m - min_m + kStep - 1) / kStep, kMaxLevels), r.top);
+  r.on = pct != 0 || r.top != 0;
+  m_out = std::max(g.big_m - kStep * r.bottom, 1);
+  return r;
+}
+
+// fnxf_xiii (2026-12-02): once, at the first question (after the boot menu's Apply, as DrsOn's own once before):
+// the levels, and each mode's part of them. Was Setup at the first frame's start, from the options alone
+// (fnxf_xiii_drs, fnxf_xiii_drs_min: still so without the boot menu's pages, the same in both modes).
+void Init() {
+  static const bool done = [] {
+    namespace cm = fnxf_xiii::console_mode;
+    g.fixed = REXCVAR_GET(fnxf_xiii_diag_drs_fixed);
+    const bool able = IsDeko3D();
+    const uint32_t h = fnxf_xiii::RenderHeight();
+    g.big_m = int(h / 9);
+    g.flat = h == 720;
+    int low[2] = {g.big_m, g.big_m};
+    for (int d = 0; d < 2; ++d) {
+      if (g.fixed)  // the test: its height in both modes, whatever the pages say
+        g.mode[d] = RangeOf(h, h, std::clamp(g.fixed, 50, 100), low[d]);
+      else if (cm::HasPages())
+        g.mode[d] = RangeOf(h, uint32_t(std::max(cm::PageOf(d != 0).height, 0)), cm::PageOf(d != 0).dynres, low[d]);
+      else
+        g.mode[d] = RangeOf(h, h, REXCVAR_GET(fnxf_xiii_drs) != 0 ? REXCVAR_GET(fnxf_xiii_drs_min) : 0, low[d]);
+      g.mode[d].on = g.mode[d].on && able;
+    }
+    if (able && !g.fixed && !cm::HasPages())
+      REXLOG_INFO("[drs] no pages of settings (console_mode.h): the options', the same in both modes");
+    g.levels = std::max(g.mode[0].bottom, g.mode[1].bottom);
+    g.min_m = std::min(low[0], low[1]);
+    const int docked = cm::Docked() ? 1 : 0;
+    g.docked.store(docked, std::memory_order_relaxed);
+    g.on.store(g.mode[docked].on, std::memory_order_relaxed);
+    g.level.store(g.fixed ? g.levels : g.mode[docked].top, std::memory_order_relaxed);
+    if (g.mode[0].on || g.mode[1].on) {
+      for (int d = 0; d < 2; ++d) {
+        const ModeRange &r = g.mode[d];
+        if (!r.on)
+          REXLOG_INFO("[drs] {}: the scene's {} lines, no dynamic resolution", d ? "docked" : "handheld", h);
+        else
+          REXLOG_INFO("[drs] {}{}: {} of the scene's {} lines, down to {} (levels {} to {}, {} lines each), margin "
+                      "{}%",
+                      d ? "docked" : "handheld", g.fixed ? " (fixed: fnxf_xiii_diag_drs_fixed)" : "",
+                      9 * (g.big_m - kStep * r.top), h, 9 * std::max(g.big_m - kStep * r.bottom, g.min_m), r.top,
+                      r.bottom, 9 * kStep, REXCVAR_GET(fnxf_xiii_drs_margin));
+      }
+    }
     return true;
-  const uint32_t h = fnxf_xiii::RenderHeight();
-  if (h < 90)
-    return false;
-  g.big_m = int(h / 9);
-  const int pct = g.fixed ? std::clamp(g.fixed, 50, 100) : std::clamp(REXCVAR_GET(fnxf_xiii_drs_min), 50, 100);
-  int min_m = (g.big_m * pct + 99) / 100;
-  min_m += (g.big_m - min_m) % kStep;  // a level of the steps from M
-  g.min_m = std::clamp(min_m, 1, g.big_m);
-  g.levels = std::min((g.big_m - g.min_m + kStep - 1) / kStep, kMaxLevels);
-  if (g.fixed)
-    g.level.store(g.levels);
-  REXLOG_INFO("[drs] dynamic resolution{}: the scene's {} lines down to {} ({} levels of {} lines), margin {}%",
-              g.fixed ? " (fixed: fnxf_xiii_diag_drs_fixed)" : "", h, 9 * g.min_m, g.levels, 9 * kStep,
-              REXCVAR_GET(fnxf_xiii_drs_margin));
-  return true;
+  }();
+  (void)done;
 }
 
 }  // namespace
 
 bool DrsOn() {
-  static const bool on = [] {
-    g.fixed = REXCVAR_GET(fnxf_xiii_diag_drs_fixed);
-    return IsDeko3D() && (REXCVAR_GET(fnxf_xiii_drs) != 0 || g.fixed != 0);
-  }();
-  return on;
+  Init();
+  return g.on.load(std::memory_order_relaxed);
+}
+
+uint32_t DrsModeHeight() {
+  const uint32_t h = fnxf_xiii::RenderHeight();
+  if (!DrsOn() || g.flat)
+    return h;
+  return uint32_t(9 * LevelM(g.mode[g.docked.load(std::memory_order_relaxed)].top));
 }
 
 uint32_t DrsCode() {
@@ -154,7 +229,8 @@ uint32_t DrsCode() {
   return 1u + uint32_t(std::clamp(g.applied, 0, g.levels));
 }
 
-float DrsStep() { return g.big_m ? float(kStep) / float(g.big_m) : 0.0f; }
+// fnxf_xiii (2026-12-02): 0 as before when no mode has dynamic resolution (the levels are worked out either way now).
+float DrsStep() { return g.big_m && (g.mode[0].on || g.mode[1].on) ? float(kStep) / float(g.big_m) : 0.0f; }
 
 float DrsFillOfCode(uint32_t code) {
   if (!code || !g.big_m)
@@ -191,6 +267,27 @@ void DrsNoteSceneDraw(bool geometry) {
 }
 
 void DrsFrameStartLocked() {
+  // fnxf_xiii (2026-12-02): the console's mode, read here once a frame (console_mode.h: the frame interval follows
+  // there). A change: the other page's part of the levels from this frame on; where one mode runs without dynamic
+  // resolution and the other with it, the scene's targets are looked up again (those of the mode: with or without
+  // the dynamic flag, graphics_options.cpp SurfaceRenderScale), as when the output's size changes.
+  Init();
+  {
+    const bool changed = fnxf_xiii::console_mode::LatchFrame();
+    const int docked = fnxf_xiii::console_mode::Docked() ? 1 : 0;
+    if (changed || docked != g.docked.load(std::memory_order_relaxed)) {
+      g.docked.store(docked, std::memory_order_relaxed);
+      g.mode_changes.fetch_add(1, std::memory_order_relaxed);
+      const ModeRange &r = g.mode[docked];
+      if (g.on.exchange(r.on, std::memory_order_relaxed) != r.on)
+        BumpSurfaceEpochLocked();
+      if (r.on)
+        REXLOG_INFO("[drs] {}: {} to {} lines", docked ? "docked" : "handheld", 9 * LevelM(r.bottom),
+                    9 * LevelM(r.top));
+      else if (g.mode[0].on || g.mode[1].on)
+        REXLOG_INFO("[drs] {}: no dynamic resolution", docked ? "docked" : "handheld");
+    }
+  }
   // fnxf_xiii (2026-11-08): only 3D gameplay is drawn lower (dynamic_resolution.h DrsNoteSceneDraw).
   const bool was = g.gameplay;
   g.gameplay = g.scene_draws >= kDrsSceneDraws;
@@ -201,15 +298,19 @@ void DrsFrameStartLocked() {
   g.last_other = other_draws;
   g.gameplay_bits.store((g.gameplay_bits.load(std::memory_order_relaxed) << 1) | (g.gameplay ? 1u : 0u),
                         std::memory_order_relaxed);
-  if (!DrsOn() || !Setup()) {
+  if (!DrsOn() || !g.big_m) {
     g_drs_factor = 1.0f;
     return;
   }
+  const ModeRange &range = g.mode[g.docked.load(std::memory_order_relaxed)];
   if (was != g.gameplay && g.changes < 400)
     REXLOG_INFO("[drs] {} ({} geometry draws, {} others)",
                 g.gameplay ? "3D gameplay: dynamic resolution on" : "not 3D gameplay: full resolution", scene_draws,
                 other_draws);
-  const int level = g.gameplay ? std::clamp(g.level.load(std::memory_order_relaxed), 0, g.levels) : 0;
+  // fnxf_xiii (2026-12-02): within the mode's part of the levels; a frame that is not 3D gameplay at the mode's
+  // resolution, or at the scene's where the 2D screens' targets have its size (State::flat).
+  const int level = g.gameplay ? std::clamp(g.level.load(std::memory_order_relaxed), range.top, range.bottom)
+                               : g.flat ? 0 : range.top;
   const int m = LevelM(level);
   g_drs_factor = float(m) / float(g.big_m);
   if (level != g.applied) {
@@ -237,6 +338,27 @@ void DrsOnGpuFrame(double ms) {
   if (!DrsOn() || g.fixed || !g.big_m || ms <= 0.0)
     return;
   const auto now = Clock::now();
+  // fnxf_xiii (2026-12-02): the mode's part of the levels. After a change of mode what was measured is the other
+  // mode's (its clocks, its output): forgotten, the level brought into the new part, the hold started again.
+  const ModeRange range = g.mode[g.docked.load(std::memory_order_relaxed)];
+  if (const uint32_t changes = g.mode_changes.load(std::memory_order_relaxed); changes != g.ctl_changes) {
+    g.ctl_changes = changes;
+    g.level.store(std::clamp(g.level.load(std::memory_order_relaxed), range.top, range.bottom),
+                  std::memory_order_relaxed);
+    g.held = 0;
+    g.n = 0;
+    g.sum = 0.0f;
+    g.held_since = now;
+    for (auto &a : g.seen_at)
+      a = Clock::time_point{};
+    g.mem_level = -1;
+    g.mem_arm = false;
+    return;
+  }
+  if (range.bottom <= range.top) {  // one level: nothing to steer
+    g.level.store(range.top, std::memory_order_relaxed);
+    return;
+  }
   // fnxf_xiii (2026-11-08): frames that are not 3D gameplay (and the two after a change of it: the time arrives a frame
   // or two late) neither count nor move the level; the hold starts again.
   if ((g.gameplay_bits.load(std::memory_order_relaxed) & 7u) != 7u) {
@@ -249,7 +371,7 @@ void DrsOnGpuFrame(double ms) {
   const float load = float(ms) / BudgetMs() * 100.0f;
   const float margin = 1.0f + 0.01f * float(std::clamp(REXCVAR_GET(fnxf_xiii_drs_margin), 1, 30));
   const float limit = 100.0f / margin;
-  int level = g.level.load(std::memory_order_relaxed);
+  int level = std::clamp(g.level.load(std::memory_order_relaxed), range.top, range.bottom);
   if (g.held_since == Clock::time_point{})
     g.held_since = now;
   if (++g.held > kSettle) {
@@ -259,7 +381,7 @@ void DrsOnGpuFrame(double ms) {
   if (!g.n)
     return;
   const float avg = g.sum / float(g.n);
-  const bool early = level < g.levels && g.n >= kEarlyN && avg > limit * kEarly;
+  const bool early = level < range.bottom && g.n >= kEarlyN && avg > limit * kEarly;
   if (now - g.held_since < kHold && !early)
     return;
   g.last_avg = avg;
@@ -284,19 +406,19 @@ void DrsOnGpuFrame(double ms) {
   auto fresh = [&](int l) { return g.seen_at[l] != Clock::time_point{} && now - g.seen_at[l] < kMemory; };
   int next = level;
   const float hc = float(LevelM(level));
-  if (avg > limit && level < g.levels) {
+  if (avg > limit && level < range.bottom) {
     // Down at once, to where the load is predicted at about the frame time plus twice the margin.
     const float aim = 100.0f / (2.0f * margin - 1.0f);
     next = level + 1;
-    while (next < g.levels) {
+    while (next < range.bottom) {
       const float hn = float(LevelM(next));
       if (avg * (hn * hn) / (hc * hc) <= aim)
         break;
       ++next;
     }
-  } else if (level > 0) {
+  } else if (level > range.top) {
     // Up while the load predicted (or seen lately, when higher) stays a few points under the limit.
-    for (int u = level - 1; u >= 0; --u) {
+    for (int u = level - 1; u >= range.top; --u) {
       const float hu = float(LevelM(u));
       float pred = avg * (hu * hu) / (hc * hc);
       if (fresh(u) && g.seen[u] > pred)

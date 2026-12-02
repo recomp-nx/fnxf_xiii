@@ -10,6 +10,12 @@
  * kDrsTextureBit, SharedConstants::drs_fill). FSR 3.1 gets the drawn size as its render size (its textures at the
  * full one). The factor follows the GPU's frame time (as xc1fsr's dynamic resolution: its levels, margin, hold and
  * memory of the loads seen), so the frame interval's frame time is kept with a margin.
+ *
+ * fnxf_xiii (2026-12-02): the two console modes (console_mode.h: the boot menu's Handheld and Docked pages, the mode
+ * read once a frame). The scene has the larger of the two pages' resolutions; each mode has its part of the levels:
+ * from the level of its page's resolution down to the lowest its page's dynamic resolution allows (one level
+ * without it). A mode whose page has the scene's own resolution and no dynamic resolution runs none of this (DrsOn
+ * false while the console is in it), as a start without dynamic resolution did.
  */
 #pragma once
 
@@ -26,9 +32,16 @@ namespace renut::gpu {
 constexpr uint32_t kDrsCodeShift = 20;
 constexpr uint32_t kDrsCodeMax = 63;
 
-// Dynamic resolution is on (fnxf_xiii_drs or fnxf_xiii_diag_drs_fixed; deko3d; read once).
+// Dynamic resolution is on (fnxf_xiii_drs or fnxf_xiii_diag_drs_fixed; deko3d).
+// fnxf_xiii (2026-12-02): in the console's mode now (its page: dynamic resolution, or a resolution below the scene's);
+// it changes only at a frame's start (DrsFrameStartLocked), and the scene's targets are then looked up again.
 bool DrsOn();
+// fnxf_xiii (2026-12-02): the tallest the scene is drawn in the console's mode now: the scene's height
+// (fnxf_xiii_render_height), or the mode's page's where that is lower and every frame of the mode is drawn at it at
+// most (a scene of another size than 1280x720: its 2D screens' targets are the output's, not the scene's).
+uint32_t DrsModeHeight();
 // The frame's factor: chosen at the frame's start (before FSR 3.1's jitter and the frame's first draw).
+// fnxf_xiii (2026-12-02): and the console's mode read (console_mode.h LatchFrame).
 void DrsFrameStartLocked();
 // The GPU time of a finished frame (backend/video.cpp CollectGpuTime), in ms.
 void DrsOnGpuFrame(double ms);

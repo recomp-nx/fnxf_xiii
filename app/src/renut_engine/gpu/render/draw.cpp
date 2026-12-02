@@ -1802,8 +1802,14 @@ uint32_t g_early_noted = 0;
 // (graphics_options.cpp: 6/5, 15/8, 5/4), the game's upscale draw a 1:1 copy. The only FSR 3.1 path (FSR on the
 // finished picture, at the game's upscale draw and at a 1280x720 scene's copy, is gone). A scene larger than the output
 // (1600x900, 1920x1080 in hand) has no FSR: the game scales it down.
+// fnxf_xiii (2026-12-02, from FNXF XIII-2): by the tallest the scene is drawn in the console's mode now
+// (dynamic_resolution.h DrsModeHeight: the mode's page's resolution where that is below the scene's), not by the
+// scene's own height. The scene has the larger of the Handheld and Docked pages' resolutions for the whole run
+// (console_mode.h): a 1600x900 or 1920x1080 one (the Docked page's) of which the Handheld page draws 1280x720 or less
+// has FSR 3.1 in hand too, to the output's size (4/5 or 2/3 of the scene's: RenderScale codes 11 and 1). With one
+// resolution on both pages, or without the pages, that height is the scene's, as before.
 bool EarlyFsrOn() {
-  return Fsr3On() && fnxf_xiii::RenderHeight() <= (Output1080p() ? 1080u : 720u);
+  return Fsr3On() && DrsModeHeight() <= (Output1080p() ? 1080u : 720u);
 }
 // fnxf_xiii (2026-11-08): the targets of the scene's size (fnxf_xiii_render_height, 16:9) drawn in the output phase are
 // promoted: a 1280x720 scene's with a 1920x1080 output or dynamic resolution; another scene's with FSR 3.1 before its

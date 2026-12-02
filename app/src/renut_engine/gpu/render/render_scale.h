@@ -26,9 +26,12 @@ struct RenderScale {
   // fnxf_xiii (2026-11-08): 6/5, 15/8 and 5/4 (codes 8-10): a 1600x900 / 1024x576 scene's post-processing at a 1920x1080
   // output, a 1024x576 one's at 1280x720 (FSR 3.1 before it, graphics_options.cpp). Deko3d only: a descriptor index carries 3 bits of the code
   // (kResolutionScaleShift, masked), which only the Vulkan shaders read (deko3d's: pass scale1, no scale divisor).
-  static constexpr uint32_t kCount = 11;
-  static constexpr uint32_t kNumerators[kCount] = {1, 2, 3, 2, 3, 4, 6, 4, 6, 15, 5};
-  static constexpr uint32_t kDenominators[kCount] = {1, 3, 2, 1, 1, 1, 1, 3, 5, 8, 4};
+  // fnxf_xiii (2026-12-02): 4/5 (code 11): a 1600x900 scene's post-processing at a 1280x720 output, with FSR 3.1
+  // before it in the mode whose page draws 1280x720 or less of that scene (console_mode.h; 2/3, code 1, is a
+  // 1920x1080 scene's). Codes up to 15 fit the keys (Key below, surfaces.cpp TargetKey).
+  static constexpr uint32_t kCount = 12;
+  static constexpr uint32_t kNumerators[kCount] = {1, 2, 3, 2, 3, 4, 6, 4, 6, 15, 5, 4};
+  static constexpr uint32_t kDenominators[kCount] = {1, 3, 2, 1, 1, 1, 1, 3, 5, 8, 4, 5};
 
   uint32_t code = 0;
   // fnxf_xiii (2026-11-07, dynamic resolution): a scene target whose host texture keeps its size ('code' times the guest
