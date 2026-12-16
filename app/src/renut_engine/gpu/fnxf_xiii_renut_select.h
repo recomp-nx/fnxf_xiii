@@ -56,10 +56,10 @@ struct HookStat {
 struct HookTimer {
   HookStat *stat = nullptr;
   uint64_t start = 0;
-  explicit HookTimer(HookStat &s) {
-    if (!HookTimeOn())
+  explicit HookTimer(HookStat *s) {  // fnxf_xiii (2026-12-16): null with fnxf_xiii_diag_hook_time off
+    if (!s)
       return;
-    stat = &s;
+    stat = s;
     ++detail::t_hook_depth;
     start = HookTicks();
   }
@@ -79,9 +79,16 @@ void HookTimeReport(uint64_t frames);
 
 }  // namespace fnxf_xiii::renut_gpu
 
+// fnxf_xiii (2026-12-16): the hook's HookStat (a function-local static, registered by its constructor) only touched
+// with fnxf_xiii_diag_hook_time on: its guard was a load-acquire (ldar) at every hook call, which the A57 holds until
+// the core's earlier stores are out (fnxf_xiii_once.h). Off: one byte load and a branch, as said above.
 #define FNXF_XIII_RENUT_HOOK_TIMER(name)                                                   \
-  static ::fnxf_xiii::renut_gpu::HookStat fnxf_xiii_hook_stat_(name);                        \
-  const ::fnxf_xiii::renut_gpu::HookTimer fnxf_xiii_hook_timer_(fnxf_xiii_hook_stat_)
+  const ::fnxf_xiii::renut_gpu::HookTimer fnxf_xiii_hook_timer_(                           \
+      ::fnxf_xiii::renut_gpu::HookTimeOn() ? &[]() -> ::fnxf_xiii::renut_gpu::HookStat & { \
+        static ::fnxf_xiii::renut_gpu::HookStat fnxf_xiii_hook_stat_(name);                \
+        return fnxf_xiii_hook_stat_;                                                       \
+      }()                                                                                  \
+                                     : nullptr)
 
 // Renut's hook at an address fnxf_xiii does not hook.
 #define FNXF_XIII_RENUT_HOOK(subroutine, function)                                         \
