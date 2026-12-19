@@ -27,6 +27,7 @@
 #include "renut_engine/gpu/render/surfaces.h"  // fnxf_xiii: SurfaceSnapshot
 #include "renut_engine/gpu/backend/render_thread.h"
 #include "renut_engine/gpu/fnxf_xiii_renut_tuning.h"
+#include "fnxf_xiii_once.h"  // fnxf_xiii (2026-12-16)
 #include "renut_engine/gpu/line_compare.h"
 
 // fnxf_xiii (2026-10-20, from sa2-nx): see SnapshotKind below.
@@ -335,33 +336,33 @@ uint64_t g_chain_vs_dirty = ~uint64_t(0), g_chain_ps_dirty = ~uint64_t(0);
 uint64_t g_chain_seq = 0;
 
 bool DeltasOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas);
-  return on;
+  static std::atomic<int8_t> on{-1};  // fnxf_xiii (2026-12-16): fnxf_xiii_once.h
+  return fnxf_xiii::OnceFlag(on, [] { return REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas); });
 }
 bool ChainConstantsOn() {
-  static const bool on = DeltasOn() && REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas_constants);
-  return on;
+  static std::atomic<int8_t> on{-1};  // fnxf_xiii (2026-12-16): fnxf_xiii_once.h
+  return fnxf_xiii::OnceFlag(on, [] { return DeltasOn() && REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas_constants); });
 }
 bool CaptureBatchesOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_renut_capture_batches);
-  return on;
+  static std::atomic<int8_t> on{-1};  // fnxf_xiii (2026-12-16): fnxf_xiii_once.h
+  return fnxf_xiii::OnceFlag(on, [] { return REXCVAR_GET(fnxf_xiii_renut_capture_batches); });
 }
 bool NeonCompareOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_renut_neon_compare);
-  return on;
+  static std::atomic<int8_t> on{-1};  // fnxf_xiii (2026-12-16): fnxf_xiii_once.h
+  return fnxf_xiii::OnceFlag(on, [] { return REXCVAR_GET(fnxf_xiii_renut_neon_compare); });
 }
 bool DeltasNarrowOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas_narrow);
-  return on;
+  static std::atomic<int8_t> on{-1};  // fnxf_xiii (2026-12-16): fnxf_xiii_once.h
+  return fnxf_xiii::OnceFlag(on, [] { return REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas_narrow); });
 }
 // fnxf_xiii (2026-10-20, from futari-nx): fnxf_xiii_renut_deferred_chain.
 bool DeferredChainOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_renut_deferred_chain);
-  return on;
+  static std::atomic<int8_t> on{-1};  // fnxf_xiii (2026-12-16): fnxf_xiii_once.h
+  return fnxf_xiii::OnceFlag(on, [] { return REXCVAR_GET(fnxf_xiii_renut_deferred_chain); });
 }
 bool DeltasVerifyOn() {
-  static const bool on = DeltasOn() && REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas_verify);
-  return on;
+  static std::atomic<int8_t> on{-1};  // fnxf_xiii (2026-12-16): fnxf_xiii_once.h
+  return fnxf_xiii::OnceFlag(on, [] { return DeltasOn() && REXCVAR_GET(fnxf_xiii_renut_snapshot_deltas_verify); });
 }
 
 // The original draw calls consume the device's dirty masks as they write
@@ -453,10 +454,11 @@ const u8 *DeviceForDraw(const DrawCapture &capture) {
   return g_delta_device;
 }
 
-void QueueCapture(DrawCapture *capture) {
-  // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_prefetch_next): the capture and its device bytes, written on the game thread's core,
-  // are fetched into the render thread's cache while it does the item before this one.
-  render_thread::QueuePrefetched(capture, capture->state.data(), [capture] {
+// fnxf_xiii (2026-12-19, from mf2_nx, fnxf_xiii_renut_ring_draw_runs): a queued draw's work as a plain function (the capture
+// its argument), so that the drawing thread's draws can go into runs; the same work as the lambda before.
+void RunQueuedCapture(void *arg) {
+  DrawCapture *capture = static_cast<DrawCapture *>(arg);
+  {
     DrawCall call = capture->call;
     if (!capture->vertices.empty())
       call.up_vertices = capture->vertices.data();
@@ -475,7 +477,13 @@ void QueueCapture(DrawCapture *capture) {
     }
     g_chain_hint = {};  // fnxf_xiii (from sa2-nx): only for the draw itself
     g_capture_pool.Give(capture, true);
-  });
+  }
+}
+
+void QueueCapture(DrawCapture *capture) {
+  // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_prefetch_next): the capture and its device bytes, written on the game thread's core,
+  // are fetched into the render thread's cache while it does the item before this one.
+  render_thread::QueuePrefetchedPlain(capture, capture->state.data(), &RunQueuedCapture, capture);
 }
 
 DrawCapture *Capture(u32 device_va, const DrawCall &call) {
@@ -704,7 +712,9 @@ void QueueDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, u
 
 void FlushDeferredVertices(u32 device_va) {
   FlushRecordedVertices(device_va);
-  if (HookFastPathsOn() && g_deferred_count.load(std::memory_order_acquire) == 0)
+  // fnxf_xiii (2026-12-16): relaxed (an acquire is an ldar; see fnxf_xiii_once.h): a count other than 0 takes the lock,
+  // which orders what follows; a 0 read early skips no more than an acquire read would.
+  if (HookFastPathsOn() && g_deferred_count.load(std::memory_order_relaxed) == 0)
     return;  // fnxf_xiii (2026-10-20, from sa2-nx): none waiting, no lock
   // fnxf_xiii (2026-10-20, from futari-nx, fnxf_xiii_renut_deferred_chain): a chain draw is queued under the chain's lock
   // (taken before the deferred map's, as QueueDeferredDraw takes them), so no draw of the chain is made or queued between.

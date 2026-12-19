@@ -505,9 +505,8 @@ void ReleaseWaiter() {
 
 }  // namespace
 
-bool On() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_vsync_timing);
-  return on;
+bool OnSlow() {
+  return REXCVAR_GET(fnxf_xiii_diag_vsync_timing);
 }
 
 void NoteRefresh(uint64_t index, uint64_t ns) {

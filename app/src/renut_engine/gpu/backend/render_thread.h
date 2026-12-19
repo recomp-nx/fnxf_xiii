@@ -42,6 +42,11 @@ void QueueUnlocked(std::function<void()> work);
 // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_prefetch_next): as Queue, and the two addresses (each may be null)
 // are prefetched while the item before it runs.
 void QueuePrefetched(const void *prefetch0, const void *prefetch1, std::function<void()> work);
+// fnxf_xiii (2026-12-19, from mf2_nx, fnxf_xiii_renut_lockfree_queue / fnxf_xiii_renut_ring_draw_runs): a draw as a function and its argument
+// (prefetch0 the argument: the drawing thread's draws go into runs).
+void QueuePrefetchedPlain(const void *prefetch0, const void *prefetch1, void (*fn)(void *), void *arg);
+// The draw runs' line for the 10 s report (empty without them).
+std::string RingRunsReport();
 
 // Writes 'fence' to the guest word at 'completion_va' (the device's fence
 // completion, which IsFencePending and BlockOnFence read) once the work queued

@@ -42,7 +42,11 @@ import subprocess
 import sys
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
-PASSES = ['vec_byteswap.py', 'vperm_one_source.py', 'float_loads.py', 'vsel_neon.py', 'vec_neon_forms.py',
+PASSES = ['dead_lr_stores.py --restore',  # fnxf_xiii (2026-12-19, from mf2_nx): the other passes see the generator's return-address stores
+          'vec_byteswap.py', 'vperm_one_source.py', 'float_loads.py', 'vsel_neon.py', 'vec_neon_forms.py',
+          # fnxf_xiii (2026-12-19, from mf2_nx): return-address stores nothing reads left out (REX_LR_DEAD; after direct_calls and
+          # the locals where they run)
+          'dead_lr_stores.py',
           'store_cards.py']
 
 
@@ -64,7 +68,8 @@ def tree_state(gen):
 
 def scripts_hash():
     h = hashlib.sha256()
-    for name in sorted(PASSES + [os.path.basename(__file__)]):
+    # fnxf_xiii (2026-12-19, from mf2_nx): a pass may carry arguments ('dead_lr_stores.py --restore'): its script's name
+    for name in sorted(set(p.split()[0] for p in PASSES) | {os.path.basename(__file__)}):
         with open(os.path.join(TOOLS, name), 'rb') as f:
             h.update(name.encode() + b'\0' + f.read())
     return h.hexdigest()
@@ -90,7 +95,8 @@ def main():
     if os.path.isfile(stamp_path):
         os.remove(stamp_path)
     for p in PASSES:
-        r = subprocess.run([sys.executable, os.path.join(TOOLS, p), '--gen', a.gen])
+        parts = p.split()  # fnxf_xiii (2026-12-19): the script, then its own arguments
+        r = subprocess.run([sys.executable, os.path.join(TOOLS, parts[0]), '--gen', a.gen] + parts[1:])
         if r.returncode != 0:
             sys.exit('post_codegen_switch: %s failed (%d)' % (p, r.returncode))
     # The generated pch must have every pass's definitions (a pass that rewrote the code without its macro breaks the
@@ -98,7 +104,7 @@ def main():
     pchs = [f for f in os.listdir(a.gen) if f.endswith('_pch.h')]
     pch = open(os.path.join(a.gen, pchs[0]), encoding='utf-8').read()
     for macro in ('REX_BSWAP128', 'REX_SHUFFLE_TABLE', 'REX_VPERM1', 'REX_LOAD_F32', 'REX_VSEL', 'REX_SLLV31',
-                  'REX_CVT_SCALED', 'REX_VUPKD3D_COLOR', 'REX_CARD'):
+                  'REX_CVT_SCALED', 'REX_VUPKD3D_COLOR', 'REX_CARD', 'REX_LR_DEAD'):
         if '#define ' + macro not in pch and '#define ' + macro + '(' not in pch:
             sys.exit('post_codegen_switch: the pch has no %s after the passes' % macro)
     with open(stamp_path, 'w', encoding='utf-8') as f:
