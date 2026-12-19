@@ -145,6 +145,15 @@ REXCVAR_DEFINE_BOOL(fnxf_xiii_diag_burst_log, false, "Game/Diagnostics",
                     "fnxf_xiii diagnostic (2026-10-28): the memexport bursts' log lines (area loads: [burst] frame "
                     "breakdowns, [export] copies and buffer decisions, [exporttex], [copykernel], 'Draw waited')");
 // fnxf_xiii (2026-10-28): DeferMemExportsLocked.
+// fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05, the battle-start stutter): the game's copy kernel done by
+// the render thread itself where it can (CopyKernelOnCpuLocked).
+REXCVAR_DEFINE_BOOL(fnxf_xiii_copy_kernel_cpu, true, "Game/Renut",
+                    "A draw of the game's copy kernel whose source is read from guest memory as the draw is recorded, "
+                    "and whose destination no pending GPU work writes or reads in place, is done by the render thread "
+                    "itself (a memmove in guest memory) instead of a GPU buffer copy (in FNXF XIII-LR: 11212 copies of "
+                    "4 KB at a battle's start each took a copy-engine launch, the render thread waited ~80 ms for "
+                    "them). false: every such draw a GPU copy (or the shader), as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fnxf_xiii_renut_deferred_results, true, "Game/Renut",
                     "Memexport results go to guest memory in the render thread's idle time after their frame, up to "
                     "their first use (false: all at once when the slot's fence is waited, as before)");
@@ -5487,6 +5496,54 @@ bool SeedKeptWindowLocked(VideoState &s, plume::RenderBuffer *buffer, const MemE
 // window pending already in this slot keeps accumulating them); the CPU's lines of the window are cleaned so the GPU
 // reads the game's writes (CleanForGpu: the pages the cards say changed), and the GPU's L2 is invalidated once a draw.
 // Nothing is seeded and nothing is kept: guest memory is the window.
+// fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05, the battle-start stutter): the pages a copy-kernel draw writes (CopyKernelDestRange), set
+// around its PrepareMemExportLocked: the zero-copy prepare then takes the game's writes (the cards) of those pages only,
+// not of the whole window (8192 pages: 14-18 us a draw, 160 ms of the battle start's 11212 draws). The kernel writes
+// nothing else, as a copy or as the shader; a page of the window read later is harvested by its reader then.
+struct HarvestOverride {
+  bool on = false;
+  u32 base = 0, size = 0;
+};
+HarvestOverride g_harvest_override;
+
+// fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05, the battle-start stutter): the render thread's time in the copy kernel's copies and in the
+// zero-copy prepare's card harvest, a [copykernel] line every 2 s while they ran (log_diagnostics).
+namespace CopyKernelTiming {
+enum Kind { kCopy, kHarvest, kKinds };
+uint64_t g_ns[kKinds] = {}, g_count[kKinds] = {}, g_pages = 0;
+std::chrono::steady_clock::time_point g_last{};
+void AddPages(uint64_t pages) { g_pages += pages; }
+void Report() {
+  const auto now = std::chrono::steady_clock::now();
+  if (now - g_last < std::chrono::seconds(2))
+    return;
+  g_last = now;
+  if (!g_count[kCopy] && !g_count[kHarvest])
+    return;
+  if (REXCVAR_GET(log_diagnostics))
+    RGPU_INFO("[copykernel] 2 s: {} copy-kernel draws {:.1f} ms ({:.1f} us each); {} prepare harvests {:.1f} ms "
+              "({:.1f} us each, {:.0f} pages each)",
+              g_count[kCopy], g_ns[kCopy] / 1e6, g_count[kCopy] ? g_ns[kCopy] / 1e3 / g_count[kCopy] : 0.0,
+              g_count[kHarvest], g_ns[kHarvest] / 1e6,
+              g_count[kHarvest] ? g_ns[kHarvest] / 1e3 / g_count[kHarvest] : 0.0,
+              g_count[kHarvest] ? double(g_pages) / g_count[kHarvest] : 0.0);
+  for (u32 k = 0; k < kKinds; ++k)
+    g_ns[k] = g_count[k] = 0;
+  g_pages = 0;
+}
+struct Span {
+  Kind kind;
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  explicit Span(Kind k) : kind(k) {}
+  ~Span() {
+    g_ns[kind] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
+                               .count());
+    ++g_count[kind];
+    Report();
+  }
+};
+}  // namespace CopyKernelTiming
+
 bool PrepareZeroCopyExportLocked(VideoState &s, const MemExportStream *streams, u32 count, SharedConstants &sc,
                                  u32 *offsets) {
   if (DeferredSlotLocked() == int(s.frame))
@@ -5520,7 +5577,15 @@ bool PrepareZeroCopyExportLocked(VideoState &s, const MemExportStream *streams, 
     // interval. The CPU's lines of the window are cleaned for the GPU once per submit instead (CleanPendingExportsForGpu-
     // Locked: the kernels run after the submit, so a clean per draw caught fewer writes for more work; v2's clean of
     // every window page at every kernel draw was 319 ms of one frame, fnxf_xiii_002.log).
-    HarvestPagesLocked(base >> 12, (base + size - 1) >> 12);
+    const CopyKernelTiming::Span harvest_span(CopyKernelTiming::kHarvest);  // fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05)
+    u32 hb = base, hs = size;
+    const HarvestOverride &ho = g_harvest_override;
+    if (ho.on && count == 1 && ho.size && ho.base >= base && uint64_t(ho.base) + ho.size <= uint64_t(base) + size) {
+      hb = ho.base;
+      hs = ho.size;
+    }
+    CopyKernelTiming::AddPages(((hb & 4095u) + hs + 4095u) >> 12);
+    HarvestPagesLocked(hb >> 12, (hb + hs - 1) >> 12);
   }
   // A new zero-copy interval: a game write found in it or later came after this draw's record, so a reader of the page
   // gets a record-time copy, not the kernel's output in place (ZeroCopyReadOnGpuLocked, PendingExport::seed_interval).
@@ -7792,6 +7857,123 @@ void LogCopyKernelLocked(const GuestDevice &device, const DrawCall &call, const 
 // second preparation found it fresh at the same place, cleared its flags again and seeded again every page whose record
 // did not prove it (a new pool's pages before their first completion: all 32 MB, twice a frame; and every page the
 // game changed, which the first preparation had just copied).
+// fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05): the guest range a draw of the copy kernel writes: 8 elements of 8 bytes a vertex from element
+// 8 * (first - trunc(c1.x) + trunc(c1.y)) + c0.y - 2^23 of its one stream (CopyKernelAsCopyLocked's arithmetic). False
+// when it is not that kernel's draw or the range is not plain.
+bool CopyKernelDestRange(const ShaderRecord &vs, const DrawCall &call, const Geometry &g, const FloatConstants &vs_constants,
+                         const MemExportStream *exports, u32 export_count, u32 &base, u32 &size) {
+  if ((vs.hash != 0xBE95EE803D59E654ull && vs.hash != 0xB16810CDE998A3D7ull) || export_count != 1 || call.indexed ||
+      call.tessellation || call.primitive != kPointList || g.instance_count != 1 || !g.vertex_count)
+    return false;
+  float c[8];
+  for (u32 r = 0; r < 2; ++r) {
+    const u8 *reg = vs_constants.Register(r);
+    for (u32 k = 0; k < 4; ++k) {
+      u32 w;
+      std::memcpy(&w, reg + k * 4, 4);
+      w = __builtin_bswap32(w);
+      std::memcpy(&c[r * 4 + k], &w, 4);
+    }
+  }
+  const float first_index = c[1] - 8388608.0f;
+  if (!(first_index >= 0.0f) || first_index != std::floor(first_index))
+    return false;
+  const int64_t dest_index = int64_t(first_index) + 8 * (int64_t(g.first_vertex) - int64_t(std::trunc(c[4])) +
+                                                         int64_t(std::trunc(c[5])));
+  const uint64_t bytes = uint64_t(g.vertex_count) * 64;
+  if (dest_index < 0 || uint64_t(dest_index) * 8 + bytes > exports[0].size)
+    return false;
+  base = u32(exports[0].base + uint64_t(dest_index) * 8);
+  size = u32(bytes);
+  return true;
+}
+
+// fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05, fnxf_xiii_copy_kernel_cpu): the copy kernel's draw done by the CPU, in guest memory, as it is
+// recorded, under CopyKernelAsCopyLocked's checks, when nothing on the GPU is in the way: the source is one the GPU path
+// would also take as a record-time copy of guest memory (FindExportedStream's snapshot), and no pending export window
+// or pending GPU copy overlaps the destination (so no GPU work queued before writes it, or reads it in place). The bytes
+// it writes are the bytes it read (see CopyKernelAsCopyLocked). The pages are marked written by the renderer
+// (WrotePagesLocked: cached copies of them are made again).
+uint64_t g_cpu_copies = 0, g_cpu_copy_bytes = 0;
+bool CopyKernelOnCpuLocked(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs, const u32 *shader_strides,
+                           const VertexDeclarationRecord &declaration, const Geometry &g, const FloatConstants &vs_constants,
+                           const MemExportStream *exports, u32 export_count) {
+  static const bool on = REXCVAR_GET(fnxf_xiii_copy_kernel_cpu);
+  if (!on || !ZeroCopyOn() || export_count != 1 || call.indexed || call.tessellation || call.primitive != kPointList ||
+      g.instance_count != 1 || g.per_instance)
+    return false;
+  if (vs.hash != 0xB16810CDE998A3D7ull && vs.hash != 0xBE95EE803D59E654ull)
+    return false;
+  const MemExportStream &e = exports[0];
+  if (e.format != 26 || e.endian != 1 || e.num_format != 2)
+    return false;
+  float c[8];
+  for (u32 r = 0; r < 2; ++r) {
+    const u8 *reg = vs_constants.Register(r);
+    for (u32 k = 0; k < 4; ++k) {
+      u32 w;
+      std::memcpy(&w, reg + k * 4, 4);
+      w = __builtin_bswap32(w);
+      std::memcpy(&c[r * 4 + k], &w, 4);
+    }
+  }
+  u32 c0x;
+  std::memcpy(&c0x, &c[0], 4);
+  if ((c0x & 0x3FFFFFFFu) * 4u != e.base)
+    return false;
+  const float first_index = c[1] - 8388608.0f, element_count = c[3] - 8388608.0f;
+  if (!(first_index >= 0.0f) || !(element_count >= 0.0f) || first_index != std::floor(first_index))
+    return false;
+  u32 stream = kMaxVertexStreams;
+  for (u32 i = 0; i < kMaxVertexStreams; ++i) {
+    if (!declaration.layout.streams[i].used)
+      continue;
+    if (stream != kMaxVertexStreams)
+      return false;
+    stream = i;
+  }
+  ExportedStream src;
+  if (stream == kMaxVertexStreams ||
+      !FindExportedStream(device, call, vs, shader_strides, declaration, stream, src, true) || src.slot != kSnapshotSlot ||
+      src.stride != 64 || src.host_stride != 128 || src.element_count != 8)
+    return false;
+  for (u32 i = 0; i < 8; ++i)
+    if (src.elements[2 * i] != 0x00260000u + i * 0x402u || src.elements[2 * i + 1] != 0x0013061Au)
+      return false;
+  const u32 first = g.first_vertex, count = g.vertex_count;
+  if (!count || uint64_t(first) + count > src.vertex_count)
+    return false;
+  const int64_t dest_index = int64_t(first_index) + 8 * (int64_t(first) - int64_t(std::trunc(c[4])) +
+                                                         int64_t(std::trunc(c[5])));
+  const uint64_t bytes = uint64_t(count) * 64;
+  if (dest_index < 0 || uint64_t(dest_index) + uint64_t(count) * 8 > uint64_t(element_count) ||
+      uint64_t(dest_index) * 8 + bytes > e.size)
+    return false;
+  const uint64_t dest = uint64_t(e.base) + uint64_t(dest_index) * 8;
+  const uint64_t source = src.offset + uint64_t(first) * 64;  // a snapshot's offset is its physical address
+  if (dest + bytes > 0x20000000ull || source + bytes > 0x20000000ull)
+    return false;
+  if (dest < source + bytes && source < dest + bytes)
+    return false;  // overlapping: the GPU's way
+  // Nothing queued on the GPU writes the destination, or reads it in place, or wrote the source after this record.
+  if (PendingExportSlots(u32(dest), u32(bytes)) || ZeroCopyWrittenLocked(u32(dest), u32(bytes)) ||
+      ZeroCopyWrittenLocked(u32(source), u32(bytes)))
+    return false;
+  u8 *dst_ptr = GuestPhysicalPtr<u8>(u32(dest));
+  const u8 *src_ptr = GuestPhysicalPtr<const u8>(u32(source));
+  if (!dst_ptr || !src_ptr)
+    return false;
+  std::memcpy(dst_ptr, src_ptr, size_t(bytes));
+  WrotePagesLocked(u32(dest), u32(bytes));
+  ++g_cpu_copies;
+  g_cpu_copy_bytes += bytes;
+  static uint32_t logged = 0;
+  if (logged++ < 4 && REXCVAR_GET(log_diagnostics))
+    RGPU_INFO("[copykernel] done by the CPU: {} bytes from {:08X} to {:08X} (fnxf_xiii_copy_kernel_cpu)", bytes,
+              source, dest);
+  return true;
+}
+
 bool CopyKernelAsCopyLocked(VideoState &s, const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
                             const u32 *shader_strides, const VertexDeclarationRecord &declaration, const Geometry &g,
                             const FloatConstants &vs_constants, const MemExportStream *exports, u32 export_count,
@@ -7801,6 +7983,7 @@ bool CopyKernelAsCopyLocked(VideoState &s, const GuestDevice &device, const Draw
   if (vs.hash != kCopyKernelVs || export_count != 1 || call.indexed || call.tessellation ||
       call.primitive != kPointList || g.instance_count != 1 || g.per_instance)
     return false;
+  const CopyKernelTiming::Span ck_span(CopyKernelTiming::kCopy);  // fnxf_xiii (2026-12-19, from fnxf_xiii_lr)
   const MemExportStream &e = exports[0];
   if (e.format != 26 || e.endian != 1 || e.num_format != 2)
     return false;
@@ -7938,8 +8121,17 @@ bool CopyKernelAsCopyLocked(VideoState &s, const GuestDevice &device, const Draw
   // the mask, after the slot's fence). fnxf_xiii (2026-10-30): no mask with the windows in guest memory (ZeroCopyOn).
   if (flags_bytes && ExportMaskOn() && !ZeroCopyOn())
     g_mask_ranges[s.frame].push_back({dest_offset, bytes});
-  if (ZeroCopyOn())  // fnxf_xiii (2026-10-30): a kernel output the GPU may read in place (ZeroCopyReadOnGpuLocked)
-    g_zero_copy_written[s.frame].push_back({u32(dest_offset), u32(bytes)});
+  if (ZeroCopyOn()) {  // fnxf_xiii (2026-10-30): a kernel output the GPU may read in place (ZeroCopyReadOnGpuLocked)
+    // fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05): a range that continues the last one extends it: LR's battle start makes 4893-11212
+    // copies of 4 KB end to end in a frame, and every copy's source check walked all the ranges before it
+    // (ZeroCopyWrittenLocked): quadratic.
+    std::vector<ZeroCopyRange> &written = g_zero_copy_written[s.frame];
+    if (!written.empty() && uint64_t(written.back().base) + written.back().size == dest_offset &&
+        uint64_t(written.back().size) + bytes <= UINT32_MAX)
+      written.back().size += u32(bytes);
+    else
+      written.push_back({u32(dest_offset), u32(bytes)});
+  }
   FinishMemExportLocked(s, exports, 1, offsets, false);
   static uint32_t logged = 0;
   if (logged++ < 4)
@@ -9149,6 +9341,32 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   g_glare_cp = 2;
   SyncBound(s);
 
+  // fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05, the battle-start stutter): a draw of the game's copy kernel made a buffer copy straight away,
+  // before the draw's targets, textures, shaders and pipeline (none of which a copy uses): 11212 of them in one frame
+  // at a battle's start spent ~4 us each on that (the "rest of the draws", 47.7 ms). The same prepare and copy as below;
+  // a draw the copy refuses goes the whole way after it.
+  if (export_count == 1 && !call.indexed && !call.tessellation && !call.up_vertices && call.primitive == kPointList &&
+      (vs->hash == 0xB16810CDE998A3D7ull || vs->hash == 0xBE95EE803D59E654ull) && !FrameDumpOn() && !WatchOn()) {
+    Geometry fast_geometry;
+    fast_geometry.first_vertex = call.start_vertex;
+    fast_geometry.vertex_count = call.count;
+    fast_geometry.vertex_range = call.count;
+    if (CopyKernelOnCpuLocked(device, call, *vs, shader_strides, *declaration, fast_geometry, vs_constants, exports,
+                              export_count))
+      return true;  // fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05, fnxf_xiii_copy_kernel_cpu)
+    u32 harvest_base = 0, harvest_size = 0;
+    if (CopyKernelDestRange(*vs, call, fast_geometry, vs_constants, exports, export_count, harvest_base, harvest_size)) {
+      SharedConstants fast_sc{};
+      u32 fast_offsets[kMaxMemExportStreams] = {};
+      g_harvest_override = {true, harvest_base, harvest_size};
+      const bool prepared = PrepareMemExportLocked(s, exports, export_count, fast_sc, fast_offsets);
+      g_harvest_override.on = false;
+      if (prepared && CopyKernelAsCopyLocked(s, device, call, *vs, shader_strides, *declaration, fast_geometry,
+                                             vs_constants, exports, export_count, fast_offsets))
+        return true;
+    }
+  }
+
   plume::RenderShader *host_vs = rtw::Timed(rtw::kHostShader, [&] { return GetHostShader(vs); });
   plume::RenderShader *host_ps = ps ? rtw::Timed(rtw::kHostShader, [&] { return GetHostShader(ps); }) : nullptr;
   if (!host_vs || (ps && !host_ps))
@@ -9631,7 +9849,12 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   // from this slot's fresh window (guest memory's bytes, and the pages older pending windows' kernels wrote), not from
   // an older slot's window, whose other pages are a frame old (the game may have written them since: the minimap).
   u32 export_offsets[kMaxMemExportStreams] = {};
-  if (export_count &&!PrepareMemExportLocked(s, exports, export_count, sc, export_offsets)) {
+  // fnxf_xiii (2026-12-19, from fnxf_xiii_lr of 2026-12-05): a copy-kernel draw's prepare takes the cards of the pages it writes only (HarvestOverride).
+  g_harvest_override.on = export_count && CopyKernelDestRange(*vs, call, geometry, vs_constants, exports, export_count,
+                                                              g_harvest_override.base, g_harvest_override.size);
+  const bool export_prepared = !export_count || PrepareMemExportLocked(s, exports, export_count, sc, export_offsets);
+  g_harvest_override.on = false;
+  if (!export_prepared) {
     export_count = 0;
     std::memset(sc.memexport_streams, 0, sizeof(sc.memexport_streams));
   }
