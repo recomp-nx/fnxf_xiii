@@ -778,6 +778,9 @@ void StatsGameFrame() {
               kicks, fence_queries, exact_stale, late_stale, evicted,
               bool_draws,
               bool_generic, bool_built, tess_vertices, tess_corners);
+  // fnxf_xiii (2026-12-19, from mf2_nx, fnxf_xiii_renut_ring_draw_runs): the draw runs (with the frame line)
+  if (const std::string runs = ::renut::gpu::render_thread::RingRunsReport(); !runs.empty())
+    REXLOG_INFO("[renut] {}", runs);
   {
     const uint64_t immediate = g_draw_source[0].exchange(0, std::memory_order_relaxed);
     const uint64_t replayed = g_draw_source[1].exchange(0, std::memory_order_relaxed);

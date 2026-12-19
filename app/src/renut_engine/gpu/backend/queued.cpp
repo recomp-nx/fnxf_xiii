@@ -454,10 +454,11 @@ const u8 *DeviceForDraw(const DrawCapture &capture) {
   return g_delta_device;
 }
 
-void QueueCapture(DrawCapture *capture) {
-  // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_prefetch_next): the capture and its device bytes, written on the game thread's core,
-  // are fetched into the render thread's cache while it does the item before this one.
-  render_thread::QueuePrefetched(capture, capture->state.data(), [capture] {
+// fnxf_xiii (2026-12-19, from mf2_nx, fnxf_xiii_renut_ring_draw_runs): a queued draw's work as a plain function (the capture
+// its argument), so that the drawing thread's draws can go into runs; the same work as the lambda before.
+void RunQueuedCapture(void *arg) {
+  DrawCapture *capture = static_cast<DrawCapture *>(arg);
+  {
     DrawCall call = capture->call;
     if (!capture->vertices.empty())
       call.up_vertices = capture->vertices.data();
@@ -476,7 +477,13 @@ void QueueCapture(DrawCapture *capture) {
     }
     g_chain_hint = {};  // fnxf_xiii (from sa2-nx): only for the draw itself
     g_capture_pool.Give(capture, true);
-  });
+  }
+}
+
+void QueueCapture(DrawCapture *capture) {
+  // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_prefetch_next): the capture and its device bytes, written on the game thread's core,
+  // are fetched into the render thread's cache while it does the item before this one.
+  render_thread::QueuePrefetchedPlain(capture, capture->state.data(), &RunQueuedCapture, capture);
 }
 
 DrawCapture *Capture(u32 device_va, const DrawCall &call) {

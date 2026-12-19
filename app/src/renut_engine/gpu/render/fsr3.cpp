@@ -27,6 +27,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include "fnxf_xiii_once.h"  // fnxf_xiii (2026-12-19, from mf2_nx)
 
 #include <plume_render_interface.h>
 #include <rex/cvar.h>
@@ -668,8 +669,9 @@ void NativeUpsampleConstants(const float jitter[2], float off_sq[12], float box_
 }  // namespace
 
 bool Fsr3On() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_fsr3) != 0;
-  return on && IsDeko3D();
+  // fnxf_xiii (2026-12-19, from mf2_nx, gameplay CPU): fnxf_xiii_once.h (no guard's load-acquire at every call)
+  static std::atomic<int8_t> on{-1};
+  return fnxf_xiii::OnceFlag(on, [] { return REXCVAR_GET(fnxf_xiii_fsr3) != 0 && IsDeko3D(); });
 }
 
 void Fsr3FrameStartLocked() {
