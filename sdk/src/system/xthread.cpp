@@ -98,6 +98,15 @@ std::atomic<int32_t> g_guest_core_preferred{-1};
 }  // namespace
 #endif
 
+// fnxf_xiii (2026-12-23, from TW2's 2026-11-12): rex/ppc/context.h g_flush_mode_fixed (read once, at the first guest thread's start).
+REXCVAR_DEFINE_BOOL(switch_flush_mode_fixed, true, "Kernel",
+                    "Leave the host flush-to-zero mode off for guest VMX code too (no FPCR write at every switch "
+                    "between FPU and VMX code; VMX denormals are kept instead of flushed)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace rex::ppc {
+bool g_flush_mode_fixed = false;
+}  // namespace rex::ppc
+
 namespace rex::system {
 
 const uint32_t XAPC::kSize;
@@ -851,6 +860,19 @@ void XThread::Execute() {
   if (args.size() > 7)
     ctx->r10.u64 = args[7];
 
+  {
+    static const bool fixed = [] {
+      rex::ppc::g_flush_mode_fixed = REXCVAR_GET(switch_flush_mode_fixed);
+#if defined(REX_FLUSH_MODE_FIXED_CONST)
+      if (!rex::ppc::g_flush_mode_fixed)
+        REXSYS_WARN("[threads] switch_flush_mode_fixed = false ignored: this build has the mode fixed at compile time");
+      rex::ppc::g_flush_mode_fixed = true;
+#endif
+      REXSYS_INFO("[threads] switch_flush_mode_fixed: {}", rex::ppc::g_flush_mode_fixed);
+      return rex::ppc::g_flush_mode_fixed;
+    }();
+    (void)fixed;
+  }
   ctx->fpscr.InitHost();
 
   // Convert this host thread to a fiber so SwitchTo works bidirectionally.

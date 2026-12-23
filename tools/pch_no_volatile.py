@@ -19,11 +19,26 @@ MARK = 'REX_GUEST_VOLATILE'
 PREFIXES = ('#define REX_LOAD_U', '#define REX_STORE_U', '#define REX_LOAD_D_U', '#define REX_STORE_D_U')
 
 
+FLOAT_OLD = 'static_cast<const volatile float*>(p)'
+FLOAT_NEW = 'static_cast<const REX_GUEST_VOLATILE float*>(p)'
+
+
+def patch_float(path, check):
+    """fnxf_xiii (2026-11-12): tools/float_loads.py's single-precision load is a guest load like REX_LOAD_U32's and
+    follows REX_GUEST_VOLATILE too (float_loads.py writes its macro after REX_LOAD_U8, so the name is defined)."""
+    text = open(path, encoding='utf-8').read()
+    if FLOAT_OLD not in text or check:
+        return FLOAT_OLD not in text
+    open(path, 'w', encoding='utf-8', newline='\n').write(text.replace(FLOAT_OLD, FLOAT_NEW))
+    print(f'{path}: the float load without volatile')
+    return True
+
+
 def patch(path, check):
     text = open(path, encoding='utf-8').read()
     if MARK in text:
         print(f'{path}: already without volatile')
-        return True
+        return patch_float(path, check)
     if check:
         print(f'{path}: still volatile')
         return False
@@ -44,7 +59,7 @@ def patch(path, check):
 #define REX_LOAD_U8(x)''', 1)
     open(path, 'w', encoding='utf-8', newline='\n').write(text)
     print(f'{path}: {changed} macros without volatile')
-    return True
+    return patch_float(path, check)
 
 
 def main():

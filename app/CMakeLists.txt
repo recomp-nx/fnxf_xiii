@@ -74,6 +74,15 @@ endif()
 # The release cannot number them too: GCC crashes at -fprofile-use on a file with a C++ thunk when it does
 # (read_thunk_profile; threading_posix.cpp, "internal compiler error: Segmentation fault").
 set(FNXF_XIII_PGO_ID --param=profile-func-internal-id=1 -ftest-coverage)
+# fnxf_xiii (2026-12-23, from FNXF XIII-LR): app/indirect_census_on.txt: a diagnostic build, every indirect call of the game
+# reports its target (tools/indirect_calls.py, cpu/fnxf_xiii_indirect_census.cpp). app/cold_traps_off.txt: the trap helper as
+# the generator writes it (tools/pch_cold_traps.py).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/indirect_census_on.txt")
+    add_compile_definitions(REX_INDIRECT_CENSUS_ON=1)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cold_traps_off.txt")
+    add_compile_definitions(REX_TRAP_ATTR=)
+endif()
 if(FNXF_XIII_PGO STREQUAL "generate")
     # 2026-10-22: no value profiling (-fno-profile-values): its indirect-call profiler in devkitA64's prebuilt libgcov
     # reads its thread-local through TPIDR_EL0, which Horizon does not set for homebrew (libnx's TLS is behind
@@ -132,6 +141,11 @@ set(FNXF_XIII_SOURCES
     src/cpu/fnxf_xiii_job_diag.cpp  # fnxf_xiii (2026-10-25): fnxf_xiii_diag_jobs
     src/cpu/fnxf_xiii_native_locks.cpp  # fnxf_xiii (2026-10-25): fnxf_xiii_native_game_locks
     src/cpu/fnxf_xiii_native_vector.cpp  # fnxf_xiii (2026-11-05): fnxf_xiii_native_vector, the byte-vector fill-insert
+    src/cpu/fnxf_xiii_native_memcpy.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_memcpy, the audio XMemCpy-style copy
+    src/cpu/fnxf_xiii_native_effect_tracks.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_effect_tracks
+    src/cpu/fnxf_xiii_native_gain.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_gain, the audio mixer's per-channel gain
+    src/cpu/fnxf_xiii_indirect_census.cpp  # fnxf_xiii (2026-12-23): fnxf_xiii_diag_indirect_census (a build with app/indirect_census_on.txt)
+    src/cpu/fnxf_xiii_native_pan.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_pan, the audio mixer's six-channel mix
     src/cpu/fnxf_xiii_mover_diag.cpp  # fnxf_xiii (2026-11-06): fnxf_xiii_diag_block_mover
     src/cpu/fnxf_xiii_parallel_memmove.cpp  # fnxf_xiii (2026-11-06): the game's large memmoves on 3 cores
     src/fnxf_xiii_romfs.cpp  # fnxf_xiii (2026-11-06): the port's own files in the NRO's romfs
@@ -270,6 +284,33 @@ if(FNXF_XIII_PORTABLE_FP)
     endforeach()
     message(STATUS "fnxf_xiii: FNXF_XIII_PORTABLE_FP: the portable instruction helpers (diagnostic)")
 endif()
+
+# fnxf_xiii (2026-12-23, from FNXF XIII-LR): the prefetch rules in the generated code (tools/prefetch_ahead.py,
+# app/config/prefetch_ahead.txt, from the memtrace search on two Xenia recordings), compiled in with no run-time test.
+# OFF: the statements are nothing. FNXF_XIII_PREFETCH_AHEAD_L2: every rule's line into the L2 only.
+option(FNXF_XIII_PREFETCH_AHEAD "The prefetch rules in the generated code" ON)
+option(FNXF_XIII_PREFETCH_AHEAD_L2 "With FNXF_XIII_PREFETCH_AHEAD: every rule's line into the L2 only (a measurement)" OFF)
+# fnxf_xiii (2026-12-23, from FNXF XIII-LR): two run-time switches of the generated code fixed at compile time (each was a load
+# and a test at every site; tools/msr_fences.py, tools/guest_cas.py). Each option brings its run-time form back.
+option(FNXF_XIII_GUEST_ATOMIC_LOCK_SWITCH "Diagnostic: the run-time guest lock mode (fnxf_xiii_guest_atomic_lock); OFF: mode 0" OFF)
+option(FNXF_XIII_ATOMIC_LEGACY_BARRIER_SWITCH "Diagnostic: the run-time dmb after the guest's atomic pairs (g_rex_atomic_legacy_barrier)" OFF)
+foreach(_t fnxf_xiii fnxf_xiii_recomp)
+    if(TARGET ${_t} AND FNXF_XIII_GUEST_ATOMIC_LOCK_SWITCH)
+        target_compile_definitions(${_t} PRIVATE REX_GUEST_ATOMIC_LOCK_SWITCH=1)
+    endif()
+    if(TARGET ${_t} AND FNXF_XIII_ATOMIC_LEGACY_BARRIER_SWITCH)
+        target_compile_definitions(${_t} PRIVATE REX_ATOMIC_LEGACY_BARRIER_SWITCH=1)
+    endif()
+endforeach()
+foreach(_t fnxf_xiii fnxf_xiii_recomp)
+    if(TARGET ${_t} AND FNXF_XIII_PREFETCH_AHEAD)
+        target_compile_definitions(${_t} PRIVATE FNXF_XIII_PREFETCH_AHEAD=1)
+        if(FNXF_XIII_PREFETCH_AHEAD_L2)
+            target_compile_definitions(${_t} PRIVATE FNXF_XIII_PREFETCH_AHEAD_L2=1)
+        endif()
+    endif()
+endforeach()
+message(STATUS "fnxf_xiii: prefetch rules ${FNXF_XIII_PREFETCH_AHEAD} (L2 only: ${FNXF_XIII_PREFETCH_AHEAD_L2})")
 
 target_include_directories(fnxf_xiii PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REXSDK_DIR}/src/core"
     "${REXSDK_DIR}/thirdparty/stb")  # fnxf_xiii (2026-10-25): stb_image for the language pack's glyphs
