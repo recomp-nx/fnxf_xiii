@@ -39,6 +39,7 @@ function(fnxf_xiii_renut_shader_cache TARGET)
         "${_xr}/shader_recompiler.cpp"
         "${_nxs}/xenos_glsl.cpp"
         "${_nxs}/shader_scan.cpp"
+        "${_nxs}/shadow_gather.cpp"
         "${_nxs}/shader_store.cpp"
         "${_nxs}/container_cache.cpp"
         "${_nxs}/late_spec.cpp"

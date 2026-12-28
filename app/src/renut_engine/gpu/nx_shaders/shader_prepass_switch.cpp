@@ -3,6 +3,7 @@
 // its swapchain; the work (shader_prepass.h) on three threads pinned to cores 0-2 with the CPU boosted; uam compiling
 // into the deko3d back end's DKSH cache.
 #include "renut_engine/gpu/nx_shaders/shader_prepass_switch.h"
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/gpu/nx_shaders/boot_menu_switch.h"
 #include "renut_engine/gpu/nx_shaders/front_end_store.h"
 #include "renut_engine/gpu/nx_shaders/late_spec.h"
@@ -454,7 +455,8 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
   config.scan_thread_end = [] { ThreadAllocEnd(); };
   config.translate_scope = [](bool on) { ThreadAllocSetActive(on); };
   config.have_dksh = [](uint64_t key) {
-    static const bool recompile = REXCVAR_GET(fnxf_xiii_diag_prepass_recompile);  // fnxf_xiii (2026-11-08)
+    static std::atomic<int8_t> recompile_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool recompile = rex::OnceFlag(recompile_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_prepass_recompile)); });  // fnxf_xiii (2026-11-08)
     return !recompile && fnxf_xiii::renut_gpu::deko3d::CacheHas(key);
   };
   config.dksh_fast = [](uint64_t key) { return fnxf_xiii::renut_gpu::deko3d::CacheIsFast(key); };
@@ -504,7 +506,8 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
   config.store_dksh = [](uint64_t key, const std::vector<uint8_t> &dksh) {
     // fnxf_xiii (2026-11-08): the recompile test keeps the cache as it is (the same results, and 600 MB more on the
     // card otherwise).
-    static const bool recompile = REXCVAR_GET(fnxf_xiii_diag_prepass_recompile);
+    static std::atomic<int8_t> recompile_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool recompile = rex::OnceFlag(recompile_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_prepass_recompile)); });
     if (!recompile)
       fnxf_xiii::renut_gpu::deko3d::CacheAdd(key, dksh);
   };
@@ -527,7 +530,8 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
     // good, a slab a compile (2,496 MB of slabs after 2,500 compiles, then the threads waited for memory).
     UamPaths &paths = UamPaths::Get();
     const int known = paths.Find(key);
-    static const bool check = REXCVAR_GET(fnxf_xiii_diag_uam_paths_check);
+    static std::atomic<int8_t> check_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool check = rex::OnceFlag(check_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_uam_paths_check)); });
     uam::Result full;
     {
       ThreadAllocScope scope;  // uam's allocations from this thread's slabs

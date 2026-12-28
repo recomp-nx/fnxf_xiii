@@ -2,6 +2,7 @@
  * @file    gpu/render/draw.cpp
  */
 #include "renut_engine/gpu/render/draw.h"
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include <optional>
 
@@ -368,7 +369,8 @@ uint64_t NextChainSeq() { return ++g_chain_seq_counter; }
 // only with fnxf_xiii_diag_burst_log: the 2026-10-27/28 load-hitch work is done, and they were dozens of lines an area load.
 // Warnings of a wrong result (a kept window that differs, NO MEMORY) are logged either way.
 inline bool BurstLogOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_burst_log);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_burst_log)); });
   return on;
 }
 #define FNXF_XIII_BURST_LOG(log, ...)                                                                                     \
@@ -2004,8 +2006,10 @@ bool BindTargets(const Targets &t) {
     plume::RenderFramebuffer *framebuffer = nullptr;
   };
   static FramebufferReuse last;
-  static const bool fb_reuse = REXCVAR_GET(fnxf_xiii_renut_chain_reuse);
-  static const bool fb_verify = fb_reuse && REXCVAR_GET(fnxf_xiii_renut_chain_reuse_verify);
+  static std::atomic<int8_t> fb_reuse_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool fb_reuse = rex::OnceFlag(fb_reuse_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_chain_reuse)); });
+  static std::atomic<int8_t> fb_verify_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool fb_verify = rex::OnceFlag(fb_verify_once_, [&] { return bool(fb_reuse && REXCVAR_GET(fnxf_xiii_renut_chain_reuse_verify)); });
   const uint64_t surface_epoch = SurfaceEpochLocked(), framebuffer_epoch = FramebufferEpochLocked();
   bool same = fb_reuse && last.framebuffer && last.count == t.color_count && last.depth == t.depth &&
               last.surface_epoch == surface_epoch && last.framebuffer_epoch == framebuffer_epoch;
@@ -2681,8 +2685,10 @@ void PushFloatConstants(plume::RenderCommandList *cmd, const FloatConstants &con
 // one: a whole 64-byte line as fixed-size loads the compiler keeps inline (a memcmp call per line before: 21 calls a
 // draw, the render thread's memcmp of the first console profile); the 16-byte tail by memcmp.
 inline bool SharedLineDiffers(const u8 *a, const u8 *b, u32 n) {
-  static const bool inline_on = REXCVAR_GET(fnxf_xiii_renut_inline_line_compare);
-  static const bool neon = REXCVAR_GET(fnxf_xiii_renut_neon_compare);  // fnxf_xiii (2026-10-20, from sa2-nx): sa2_line_compare.h
+  static std::atomic<int8_t> inline_on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool inline_on = rex::OnceFlag(inline_on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_inline_line_compare)); });
+  static std::atomic<int8_t> neon_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool neon = rex::OnceFlag(neon_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_neon_compare)); });  // fnxf_xiii (2026-10-20, from sa2-nx): sa2_line_compare.h
   if (n != 64 || !inline_on)
     return std::memcmp(a, b, n) != 0;
   return fnxf_xiii::renut_gpu::Line64Differs(a, b, neon);
@@ -2785,7 +2791,7 @@ struct TextureSlotMemo {
 };
 // fnxf_xiii (2026-10-19, render-thread proposal 3): by texture (its header address and the fetch constant's first
 // words), not by fetch slot: a texture bound earlier in the frame, through any slot, is a hit.
-constexpr uint32_t kTextureMemoEntries = 512;
+constexpr uint32_t kTextureMemoEntries = 4096;  // fnxf_xiii (2026-12-28, from mf2_nx): 512 before; +0.5 MB
 TextureSlotMemo g_texture_slot_memo[kTextureMemoEntries];
 
 // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_chain_reuse): 'slot_fx' (32 entries, or null) receives each bound slot's effects (its
@@ -2817,7 +2823,8 @@ void FillTextures(const GuestDevice &device, u32 fetch_mask, SharedConstants &sc
     }
     return w;
   }();
-  static const bool defaults_copy = REXCVAR_GET(fnxf_xiii_renut_texture_defaults_copy);
+  static std::atomic<int8_t> defaults_copy_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool defaults_copy = rex::OnceFlag(defaults_copy_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_texture_defaults_copy)); });
   if (defaults_copy) {
     std::memcpy(sc.texture_indices, kDefaults.indices, sizeof(sc.texture_indices));
     std::memcpy(sc.sampler_indices, kDefaults.samplers, sizeof(sc.sampler_indices));
@@ -2852,8 +2859,12 @@ void FillTextures(const GuestDevice &device, u32 fetch_mask, SharedConstants &sc
       fetch.dword[3] = (fetch.dword[3] & ~(3u << 19)) | (1u << 19);
     const u32 texture_va = device.U32(d3d::kDeviceOffsetTextures + r * 4);
     const auto *header = texture_va ? GuestPtr<const d3d::BaseTexture>(texture_va) : nullptr;
-    TextureSlotMemo &m =
-        g_texture_slot_memo[((texture_va ^ (fetch.dword[0] * 0x85EBCA6Bu) ^ fetch.dword[1]) * 0x9E3779B1u) >> 23];
+    // fnxf_xiii (2026-12-28, from mf2_nx): by the sampler's words too: one texture with two samplers had one entry, each use
+    // throwing the other out.
+    const u32 sampler_hash = ((fetch.dword[3] * 0xC2B2AE35u) ^ fetch.dword[4]) * 0x27D4EB2Fu ^ fetch.dword[5];
+    static_assert(kTextureMemoEntries == 1u << (32 - 20));
+    TextureSlotMemo &m = g_texture_slot_memo[((texture_va ^ (fetch.dword[0] * 0x85EBCA6Bu) ^ fetch.dword[1] ^
+                                               (sampler_hash ^ sampler_hash >> 15)) * 0x9E3779B1u) >> 20];
     const bool memo = fnxf_xiii::renut_gpu::CpuMemosOn() && header;
     if (all_memo && !memo)
       *all_memo = false;
@@ -3513,7 +3524,8 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
   g_bound_streams_hash = 1469598103934665603ull;
   // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_stream_mask): the used streams by their mask, in the same order (16 checks a draw
   // before, 1.3 % of the render thread in the second console run).
-  static const bool stream_mask = REXCVAR_GET(fnxf_xiii_renut_stream_mask);
+  static std::atomic<int8_t> stream_mask_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool stream_mask = rex::OnceFlag(stream_mask_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_stream_mask)); });
   for (u32 left = stream_mask ? layout.used_mask : (1u << kMaxVertexStreams) - 1u; left; left &= left - 1) {
     const u32 stream = u32(std::countr_zero(left));
     const HostVertexStream &hs = layout.streams[stream];
@@ -3553,8 +3565,9 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
     const bool queued = fills && !(stream == 0 && call.up_vertices);
     const StreamKey key{guest, layout_hash, stream, src.stride, count, src.endian};
     // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_lean_diagnostics): the dump's check once, not a call per stream.
-    static const bool stream_dump = !REXCVAR_GET(fnxf_xiii_renut_lean_diagnostics) ||
-                                    !REXCVAR_GET(fnxf_xiii_renut_diag_stream_dump_vs).empty();
+    static std::atomic<int8_t> stream_dump_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool stream_dump = rex::OnceFlag(stream_dump_once_, [&] { return !REXCVAR_GET(fnxf_xiii_renut_lean_diagnostics) ||
+                                    !REXCVAR_GET(fnxf_xiii_renut_diag_stream_dump_vs).empty(); });
     const bool dumped = stream_dump && StreamDumpLog(vs, stream, src, hs, guest, first, count, call);
     CachedStream *cached = nullptr;
     if (queued && src.stride) {
@@ -3958,7 +3971,8 @@ PipelineKey MakeKey(const GuestDevice &device, const ShaderRecord *vs, const Sha
   // fnxf_xiii (2026-11-20, fnxf_xiii_polygon_offset, from FNXF XIII-2): bit 3 = the depth bias (poly_offset_front_enable, bit 11; D3D
   // sets the back's, bit 12, with it): the pipeline takes it as dynamic state, the draw sets the values (DrawLocked).
   {
-    static const bool polygon_offset = REXCVAR_GET(fnxf_xiii_polygon_offset);
+    static std::atomic<int8_t> polygon_offset_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool polygon_offset = rex::OnceFlag(polygon_offset_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_polygon_offset)); });
     if (polygon_offset && t.depth && (u32(cp.ModeControl) & 0x1800u))
       key.mode_control |= 8u;
   }
@@ -4283,7 +4297,8 @@ struct SeedJob {
 };
 std::vector<SeedJob> g_seed_jobs;  // RunSeedJobs (declared with the completion's, above the namespace) runs them
 bool ParallelSeeds() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_memexport_parallel_seeds);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_memexport_parallel_seeds)); });
   return on;
 }
 // fnxf_xiii (2026-10-29, fnxf_xiii_memexport_write_mask): the dword ranges the frame's buffer copies wrote in place of
@@ -4306,7 +4321,8 @@ uint64_t SlotWindowLocked(u32 slot, u32 base, u32 size);  // fnxf_xiii
 bool GrowSlotExportBuffersLocked(VideoState &s, uint64_t needed);  // fnxf_xiii (2026-10-24): DrawNeedsExportFlush
 // fnxf_xiii (2026-10-24): fnxf_xiii_deko3d_direct_exports (deko3d only: its buffers are all CPU-mapped).
 bool DirectExports() {
-  static const bool on = IsDeko3D() && REXCVAR_GET(fnxf_xiii_deko3d_direct_exports);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(IsDeko3D() && REXCVAR_GET(fnxf_xiii_deko3d_direct_exports)); });
   return on;
 }
 // fnxf_xiii (2026-10-27): a window's page flags (shader_common_glsl.h, memExport: one word a 4 KB page, set to 1 when
@@ -4336,7 +4352,8 @@ uint64_t ExportFlagOffset(uint64_t window, u32) {
 constexpr uint64_t kExportMaskPrefix = 8u << 20;
 constexpr uint64_t kExportMaskCover = kExportMaskPrefix * 32;
 bool ExportMaskOn() {
-  static const bool on = DirectExports() && REXCVAR_GET(fnxf_xiii_memexport_write_mask);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(DirectExports() && REXCVAR_GET(fnxf_xiii_memexport_write_mask)); });
   return on && !ZeroCopyOn();  // fnxf_xiii (2026-10-30): no mask when the windows are guest memory itself
 }
 uint64_t ExportPrefix() {
@@ -4511,7 +4528,8 @@ bool AnyPendingExports();
 void WaitForExportsLocked(u32 slots);
 }  // namespace (SettleExportsForFence is called from backend/render_thread.cpp)
 void SettleExportsForFence() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_fence_waits_exports);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_fence_waits_exports)); });
   if (!on)
     return;
   std::lock_guard lock(State().mutex);
@@ -5682,7 +5700,8 @@ bool PrepareMemExportLocked(VideoState &s, const MemExportStream *streams, u32 c
   if (!buffer)
     return false;
   plume::RenderCommandList *cmd = s.command_list;
-  static const bool direct_seeds = REXCVAR_GET(fnxf_xiii_deko3d_direct_seeds);
+  static std::atomic<int8_t> direct_seeds_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool direct_seeds = rex::OnceFlag(direct_seeds_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_deko3d_direct_seeds)); });
   const bool direct = DirectExports() && direct_seeds;
   const bool parallel_seeds = ParallelSeeds();
   // fnxf_xiii (2026-10-24, fnxf_xiii_deko3d_direct_seeds): the CPU writes the seeds into the export buffer itself (its
@@ -5891,7 +5910,8 @@ struct CpuReadDiag {
 
 bool CpuReadsOn() {
 #if defined(__SWITCH__)
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_cpu_reads) || REXCVAR_GET(fnxf_xiii_diag_resolve_reads);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_cpu_reads) || REXCVAR_GET(fnxf_xiii_diag_resolve_reads)); });
   return on;
 #else
   return false;
@@ -6067,7 +6087,8 @@ void CpuReadReportLocked() {
 // texture): its pages unmapped (all of a resolve of up to 8 pages, else one in 8 from the first, at most 32), so a later
 // CPU read of them is caught by CpuReadFault and logged by CpuReadReportLocked with the destination as its window.
 void ResolveReadWatchLocked(u32 dest_va, const TextureFetch &fetch) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_resolve_reads);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_resolve_reads)); });
   if (!on || !CpuReadsOn() || !dest_va || !fetch.IsTexture())
     return;
   if (!g_cpu_reads.installed) {
@@ -6156,7 +6177,8 @@ void GlareFrameEndLocked(uint64_t frame) {
 }
 
 void GlareNoteLocked(const GuestDevice &device, const ShaderRecord *vs, const FloatConstants &vs_constants) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on)
     return;
   const uint64_t frame = TextureFrameForLog();
@@ -6230,7 +6252,8 @@ struct CardWriterDiag {
 
 bool CardWritersOn() {
 #if defined(__SWITCH__)
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_card_writers);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_card_writers)); });
   return on;
 #else
   return false;
@@ -6955,8 +6978,10 @@ bool g_load_log_active = false;  // fnxf_xiii (2026-11-08): fnxf_xiii_diag_load_
 void DrawLog(const DrawCall &call, const Geometry &geometry, const ShaderRecord *vs, const ShaderRecord *ps,
              const Targets &targets, const PipelineKey &key, const SharedConstants &sc, u32 export_count,
              const GuestDevice &device) {
-  static const int32_t at = REXCVAR_GET(fnxf_xiii_renut_diag_draw_log_s);
-  static const int32_t load_frames = REXCVAR_GET(fnxf_xiii_diag_load_draw_log);
+  static std::atomic<uint64_t> at_once_{0};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const int32_t at = rex::OnceValue<int32_t>(at_once_, [&] { return REXCVAR_GET(fnxf_xiii_renut_diag_draw_log_s); });
+  static std::atomic<uint64_t> load_frames_once_{0};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const int32_t load_frames = rex::OnceValue<int32_t>(load_frames_once_, [&] { return REXCVAR_GET(fnxf_xiii_diag_load_draw_log); });
   if (at <= 0 && load_frames <= 0)
     return;
   static const auto start = std::chrono::steady_clock::now();
@@ -7747,7 +7772,8 @@ bool PictureCopy(const GuestDevice &device, const ShaderRecord *ps) {
   return !scene || device.U32(d3d::kDeviceOffsetRenderTargets) == scene->guest_va;
 }
 int32_t UpscaleFilter() {
-  static const int32_t filter = REXCVAR_GET(fnxf_xiii_renut_upscale_filter);
+  static std::atomic<uint64_t> filter_once_{0};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const int32_t filter = rex::OnceValue<int32_t>(filter_once_, [&] { return REXCVAR_GET(fnxf_xiii_renut_upscale_filter); });
   // fnxf_xiii (2026-11-08): prerendered movies always with Lanczos-2 (FSR 1 gave them random hitches).
   if (filter == 3 && fnxf_xiii::frame_interval::MoviePlaying())
     return 1;
@@ -7898,7 +7924,8 @@ uint64_t g_cpu_copies = 0, g_cpu_copy_bytes = 0;
 bool CopyKernelOnCpuLocked(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs, const u32 *shader_strides,
                            const VertexDeclarationRecord &declaration, const Geometry &g, const FloatConstants &vs_constants,
                            const MemExportStream *exports, u32 export_count) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_copy_kernel_cpu);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_copy_kernel_cpu)); });
   if (!on || !ZeroCopyOn() || export_count != 1 || call.indexed || call.tessellation || call.primitive != kPointList ||
       g.instance_count != 1 || g.per_instance)
     return false;
@@ -8347,7 +8374,8 @@ void MotionFrameStartLocked() {
   m.matched = m.unmatched = 0;
   m.jittered = 0;
   m.jitter_mixed = false;
-  static const bool steps = REXCVAR_GET(fnxf_xiii_diag_camera_steps);
+  static std::atomic<int8_t> steps_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool steps = rex::OnceFlag(steps_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_camera_steps)); });
   if (steps) {
     const double frame_ms = m.step_frame_time == std::chrono::steady_clock::time_point{}
                                 ? 0.0
@@ -8446,7 +8474,8 @@ void MotionPrepareLocked(const GuestDevice &device, const DrawCall &call, const 
   }
   const u8 *before = found ? prev.blocks[it->second].bytes : now;
   (found ? m.matched : m.unmatched)++;
-  static const bool steps = REXCVAR_GET(fnxf_xiii_diag_camera_steps);
+  static std::atomic<int8_t> steps_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool steps = rex::OnceFlag(steps_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_camera_steps)); });
   if (steps && found && (m.step_key == key || (!m.step_key && call.count >= 3000))) {
     m.step_key = key;
     float sum = 0.0f;
@@ -8705,7 +8734,8 @@ void MeshRepeatReport() {
   MeshRepeatStats &st = g_mesh_stats;
   if ((st.draws & 0x3FFFF) != 0)
     return;
-  static const bool on = REXCVAR_GET(fnxf_xiii_mesh_repeat_fast) || REXCVAR_GET(fnxf_xiii_mesh_repeat_verify);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_mesh_repeat_fast) || REXCVAR_GET(fnxf_xiii_mesh_repeat_verify)); });
   if (on && REXCVAR_GET(log_diagnostics)) {
     std::string refused, unarmed;
     for (u32 i = 1; i < 16; ++i)
@@ -9176,7 +9206,8 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
     return false;
   GlareDropScope glare_drop;  // fnxf_xiii (2026-11-16, fnxf_xiii_diag_glare)
   {
-    static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+    static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
     if (on && call.count == 6 && u32(call.primitive) == 4) {
       const TextureFetch f = DeviceTextureFetch(device.dev(), 0);
       u32 w = 0, h = 0, d = 0;
@@ -12317,7 +12348,8 @@ bool ColourResolveDrawable(plume::RenderFormat format) {
 // other content gets it first when the resolve does not cover it.
 bool ColourHandOverResolveLocked(HostSurface *s, HostTexture *d, const plume::RenderRect &rect, uint32_t host_x,
                                  uint32_t host_y, bool level0) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_colour_handover);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_colour_handover)); });
   const uint32_t w = s->scale.Size(s->width), h = s->scale.Size(s->height);
   const bool whole = level0 && host_x == 0 && host_y == 0 && rect.left == 0 && rect.top == 0 &&
                      rect.right == int32_t(w) && rect.bottom == int32_t(h);
@@ -12418,7 +12450,8 @@ bool ColourTakeLocked(HostTexture &d, HostSurface &s) {
   SwapDepthImageLocked(s, *d.held);
   d.held_current = true;
   ++g_texture_epoch;
-  static const bool poison = REXCVAR_GET(fnxf_xiii_diag_colour_handover_poison);
+  static std::atomic<int8_t> poison_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool poison = rex::OnceFlag(poison_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_colour_handover_poison)); });
   if (fresh || poison) {
     s.needs_clear = true;  // BindTargets: a new image starts transparent black (or, the test, any given one magenta)
     s.poison = poison;
@@ -13197,7 +13230,8 @@ void ResolveStateLocked(const u8 *device_state, u32 flags, const ClearRect *sour
   static const uint32_t kProfileLabel = gpu_profile::Label("resolves");
   gpu_profile::Mark(s, surface ? ResolveProfileLabel(surface, (dest_texture_va ? 1u : 0u) | ((flags & 0x300) ? 2u : 0u))
                                : kProfileLabel);
-  static const bool final_reads = REXCVAR_GET(fnxf_xiii_diag_final_reads);
+  static std::atomic<int8_t> final_reads_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool final_reads = rex::OnceFlag(final_reads_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_final_reads)); });
   if (final_reads && surface && !surface->depth && surface->width == 1280 && surface->height == 720) {
     struct Entry {
       uint32_t count = 0;
@@ -13760,7 +13794,8 @@ PresentImage FrontBufferImageLocked(u32 texture_va, i32 x1, i32 y1, i32 x2, i32 
   // that image, through a view with the texture's own mapping (fnxf_xiii_colour_handover_present); if it cannot be, the
   // resolve is drawn into the texture first.
   if ((texture->handed_from || texture->held_current) && Video::EnsureCommandListLocked()) {
-    static const bool direct = REXCVAR_GET(fnxf_xiii_colour_handover_present);
+    static std::atomic<int8_t> direct_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool direct = rex::OnceFlag(direct_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_colour_handover_present)); });
     uint32_t slot = UINT32_MAX;
     if (direct && HoldsColour(*texture))
       slot = DepthHandOverSlotLocked(*texture, texture->view_desc.componentMapping, nullptr);

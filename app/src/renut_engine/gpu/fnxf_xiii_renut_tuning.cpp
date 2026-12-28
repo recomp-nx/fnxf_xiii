@@ -1,5 +1,6 @@
 // fnxf_xiii (2026-10-17): see fnxf_xiii_renut_tuning.h.
 #include "renut_engine/gpu/backend/render_thread.h"
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/gpu/backend/video.h"
 #include <rex/frame_latency.h>
 #include "renut_engine/display_sync.h"
@@ -64,6 +65,13 @@ REXCVAR_DECLARE(bool, fnxf_xiii_gpu_robustness_off);
 REXCVAR_DECLARE(bool, fnxf_xiii_gpu_bool_spec);  // the same key for Renut's pipelines (package 27)
 REXCVAR_DECLARE(bool, fnxf_xiii_gpu_blend_skip);  // likewise
 REXCVAR_DECLARE(bool, fnxf_xiii_gpu_tess_grid);   // likewise
+
+// fnxf_xiii (2026-12-28, from FNXF XIII-2 of 2026-11-18): sdk/src/ui/switch_perf.cpp reads "fnxf_xiii_async_present" by name.
+// There: 14.2-16.4 -> 17.7-19.1 fps.
+REXCVAR_DEFINE_BOOL(fnxf_xiii_async_present, true, "Game/Enhancements",
+                    "The window's two binder calls of a present (queue the image, dequeue the next one: about 2.7 ms a "
+                    "frame) are made by a helper thread, so the renderer's thread records the next frame instead of "
+                    "waiting for the compositor's answers. The same calls in the same order");
 
 // fnxf_xiii (2026-10-17, package 30): fnxf_xiii_gpu_blend_skip under Renut's renderer, off. With it on, matched frames of
 // the intro cutscene on the PC (Vulkan) blurred what the depth of field keeps sharp (Kazooie, the radio) where the
@@ -1667,7 +1675,8 @@ void CountSharedConstants(bool reused) {
 
 bool UploadCached() {
 #if REX_PLATFORM_SWITCH
-  static const bool on = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(fnxf_xiii_renut_upload_cached));
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(fnxf_xiii_renut_upload_cached))); });
   return on;
 #else
   return false;

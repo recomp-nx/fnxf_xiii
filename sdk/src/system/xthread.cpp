@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include <atomic>
 #include <cstdlib>  // fnxf_xiii (2026-10-24): switch_guest_thread_cores
 #include <string>
@@ -460,7 +461,8 @@ uint32_t GuestThreadPriorityFor(uint32_t entry) {
 }  // namespace
 
 extern "C" int RexSwitchGuestPriority(void) {
-  static const int priority = std::clamp(int(REXCVAR_GET(switch_guest_priority)), 0x2D, 0x3B);
+  static std::atomic<uint64_t> priority_once_{0};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const int priority = rex::OnceValue<int>(priority_once_, [&] { return std::clamp(int(REXCVAR_GET(switch_guest_priority)), 0x2D, 0x3B); });
   return priority;
 }
 

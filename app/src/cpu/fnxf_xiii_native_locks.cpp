@@ -44,6 +44,7 @@
 //
 // Init-only cvar (a lock must not change sides while held). Switch only; elsewhere the original functions run.
 #include <rex/cvar.h>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-25): sdk/src/system/xobject.cpp
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -127,7 +128,8 @@ int64_t Now() {
 }
 
 bool DiagOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_lock_contention);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_lock_contention)); });
   return on;
 }
 
@@ -323,7 +325,8 @@ uint64_t SpinTicks() {
 }
 
 bool LibnxLocks() {
-  static const bool on = !REXCVAR_GET(fnxf_xiii_diag_word_game_locks);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(!REXCVAR_GET(fnxf_xiii_diag_word_game_locks)); });
   return on;
 }
 uint32_t Self() {
@@ -394,7 +397,8 @@ void Lock(Entry &e) {
 
 // ---- fnxf_xiii_diag_lock_waits (2026-11-06): the waits only ----
 bool WaitsOn() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_lock_waits);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_lock_waits)); });
   return on;
 }
 struct WaitRow {

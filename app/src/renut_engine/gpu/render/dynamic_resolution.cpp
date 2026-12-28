@@ -3,6 +3,7 @@
  * @brief   fnxf_xiii (2026-11-07): dynamic resolution of the scene (dynamic_resolution.h).
  */
 #include "fnxf_xiii_once.h"  // fnxf_xiii (2026-12-19, from mf2_nx)
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/gpu/render/dynamic_resolution.h"
 
 #include <algorithm>
@@ -245,7 +246,8 @@ float DrsFillOfCode(uint32_t code) {
 }
 
 bool DrsSized() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_drs_sized);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_drs_sized)); });
   return on && DrsOn();
 }
 

@@ -14,6 +14,7 @@
  * instead. Neither takes State().mutex here.
  */
 #include <algorithm>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -88,7 +89,8 @@ u32 g_glare_param = 0;
 
 REX_EXTERN(__imp__sub_82842F50);
 extern "C" REX_FUNC(sub_82842F50) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 lr = uint32_t(ctx.lr);
   if (on && t_in_30e8 && lr >= 0x828430E8u && lr < 0x82843310u) {  // fnxf_xiii (2026-11-16): for [glaretime]
     t_30e8.mode = int(ctx.r5.s8);
@@ -158,7 +160,8 @@ namespace {
 thread_local int t_b9d0_drew = -1;  // -1: not inside sub_8283B9D0
 }
 extern "C" REX_FUNC(sub_8283B9D0) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_8283B9D0(ctx, base);
     return;
@@ -283,7 +286,8 @@ thread_local u32 t_fx_item = 0;
 
 REX_EXTERN(__imp__sub_828430E8);
 extern "C" REX_FUNC(sub_828430E8) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_828430E8(ctx, base);
     return;
@@ -318,7 +322,8 @@ REX_EXTERN(__imp__sub_82845AD8);
 extern "C" REX_FUNC(sub_82845AD8) {
   const u32 item = ctx.r7.u32 - 64;
   __imp__sub_82845AD8(ctx, base);
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on)
     return;
   t_fx_item = item;
@@ -467,7 +472,8 @@ extern "C" REX_FUNC(sub_82785180) {
 }
 
 void GlareModelsPresent() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on)
     return;
   static const auto t0 = std::chrono::steady_clock::now();
@@ -492,7 +498,8 @@ void GlareModelsPresent() {
 
 REX_EXTERN(__imp__sub_8278C470);
 extern "C" REX_FUNC(sub_8278C470) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_8278C470(ctx, base);
     return;
@@ -563,7 +570,8 @@ extern "C" REX_FUNC(sub_8278CC90) {
 
 REX_EXTERN(__imp__sub_8284CD68);
 extern "C" REX_FUNC(sub_8284CD68) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_8284CD68(ctx, base);
     return;
@@ -624,7 +632,8 @@ extern "C" REX_FUNC(sub_8284CD68) {
 
 REX_EXTERN(__imp__sub_82843470);
 extern "C" REX_FUNC(sub_82843470) {
-  static const bool cull_all = REXCVAR_GET(fnxf_xiii_diag_glare_cull_all);
+  static std::atomic<int8_t> cull_all_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool cull_all = rex::OnceFlag(cull_all_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare_cull_all)); });
   if (cull_all && uint32_t(ctx.lr) == 0x8284D0B0u) {
     ctx.r3.u64 = 0;
     return;
@@ -683,7 +692,8 @@ extern "C" REX_FUNC(sub_82843470) {
 // for [glarecam].
 REX_EXTERN(__imp__sub_8278C398);
 extern "C" REX_FUNC(sub_8278C398) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (on && uint32_t(ctx.lr) == 0x8284625Cu) {
     std::lock_guard lock(g_glaredraw_mutex);
     ++g_glaredraw[ctx.r3.u32];
@@ -693,7 +703,8 @@ extern "C" REX_FUNC(sub_8278C398) {
 
 REX_EXTERN(__imp__sub_82844ED8);
 extern "C" REX_FUNC(sub_82844ED8) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 sp = ctx.r1.u32, effect = ctx.r3.u32;
   __imp__sub_82844ED8(ctx, base);
   if (!on)
@@ -724,7 +735,8 @@ extern "C" REX_FUNC(sub_82847160) {
 
 REX_EXTERN(__imp__sub_8284C728);
 extern "C" REX_FUNC(sub_8284C728) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 lr = uint32_t(ctx.lr), sp = ctx.r1.u32, obj = ctx.r31.u32;
   __imp__sub_8284C728(ctx, base);
   if (!on || lr < 0x8284CE50u || lr > 0x8284CE70u)
@@ -741,7 +753,8 @@ extern "C" REX_FUNC(sub_8284C728) {
 
 REX_EXTERN(__imp__sub_82829AB0);
 extern "C" REX_FUNC(sub_82829AB0) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 lr = uint32_t(ctx.lr), obj = ctx.r31.u32;
   __imp__sub_82829AB0(ctx, base);
   if (!on || lr < 0x8284CD68u || lr > 0x8284D600u)
@@ -757,7 +770,8 @@ extern "C" REX_FUNC(sub_82829AB0) {
 namespace {
 
 void GlareCallersNote(u32 device, u32 primitive, u32 count) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on)
     return;
   const auto *slot = GuestPtr<const be_u32>(device + d3d::kDeviceOffsetTextures);

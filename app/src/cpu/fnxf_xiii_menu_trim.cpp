@@ -5,10 +5,11 @@
 // not unlocked yet (a game with no progress: [system+0x90C] 0, or its state 4). sub_821F2718 is called from there
 // only: it answers "not unlocked", so the menu is always the one of a new game: New Game, Load, Settings.
 #include <rex/cvar.h>
+#include <atomic>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include <rex/hook.h>
 #include <rex/logging.h>
 
-#include <atomic>
 
 REXCVAR_DEFINE_BOOL(fnxf_xiii_title_menu_trim, true, "Game/Enhancements",
                     "The title menu shows no Extras (as before any progress)")
@@ -17,7 +18,8 @@ REXCVAR_DEFINE_BOOL(fnxf_xiii_title_menu_trim, true, "Game/Enhancements",
 REX_EXTERN(__imp__sub_821F2718);
 
 extern "C" REX_FUNC(sub_821F2718) {
-  static const bool trim = REXCVAR_GET(fnxf_xiii_title_menu_trim);
+  static std::atomic<int8_t> trim_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool trim = rex::OnceFlag(trim_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_title_menu_trim)); });
   if (!trim) {
     __imp__sub_821F2718(ctx, base);
     return;

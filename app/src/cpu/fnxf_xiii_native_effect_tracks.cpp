@@ -5,12 +5,13 @@
 //
 // fnxf_xiii_native_effect_tracks off: the generated function, as before. AArch64 (the Switch) only.
 #include "fnxf_xiii_pch.h"
+#include <atomic>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
 
-#include <atomic>
 
 REXCVAR_DECLARE(bool, log_diagnostics);  // sdk/src/system/xobject.cpp
 
@@ -30,7 +31,8 @@ std::atomic<bool> g_logged{false};
 }  // namespace
 
 extern "C" REX_FUNC(sub_827720F0) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_native_effect_tracks);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_native_effect_tracks)); });
   if (!on) {
     __imp__sub_827720F0(ctx, base);
     return;

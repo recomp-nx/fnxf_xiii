@@ -1474,6 +1474,10 @@ namespace plume {
 
     // ---- Deko3DSwapChain
 
+    }  // namespace plume
+    extern "C" void RexSwitchPerfPresentQuiesce(NWindow *nw);  // sdk/src/ui/switch_perf.cpp
+    namespace plume {
+
     Deko3DSwapChain::Deko3DSwapChain(Deko3DCommandQueue *queue, const RenderSwapChainDesc &desc) : queue(queue), device(queue->device), desc(desc) {
         resize();
     }
@@ -1484,6 +1488,9 @@ namespace plume {
         if (!swapchain)
             return;
         dkQueueWaitIdle(device->queue);
+        // fnxf_xiii (2026-12-28, fnxf_xiii_async_present): the buffer dequeued ahead goes back first (libnx does
+        // not release the window's buffers while one is dequeued).
+        RexSwitchPerfPresentQuiesce(desc.renderWindow ? desc.renderWindow : nwindowGetDefault());
         dkSwapchainDestroy(swapchain);
         swapchain = nullptr;
         textures.clear();
@@ -1529,7 +1536,9 @@ namespace plume {
             t->ownsMemory = false;
             DkImageLayoutMaker m;
             dkImageLayoutMakerDefaults(&m, device->dk);
-            m.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_HwCompression | DkImageFlags_Usage2DEngine;
+            // 2026-12-28, from mf2_nx: no DkImageFlags_HwCompression, or deko3d decompresses each image at its present (a GPU
+            // pass over the whole image, in no timestamp).
+            m.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine;
             m.format = format;
             m.dimensions[0] = w;
             m.dimensions[1] = h;

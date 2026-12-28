@@ -8,6 +8,8 @@
 //
 // fnxf_xiii_native_gain off: the game's own function, as before. AArch64 (the Switch) only.
 #include "fnxf_xiii_native_gain.h"
+#include <atomic>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include <rex/cvar.h>
 #include <rex/hook.h>
@@ -21,7 +23,8 @@ REX_EXTERN(__imp__sub_829C0DB0);
 
 extern "C" REX_FUNC(sub_829C0DB0) {
   namespace ng = fnxf_xiii::native_gain;
-  static const bool on = REXCVAR_GET(fnxf_xiii_native_gain);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_native_gain)); });
   ng::Call c;
   if (!on || !ng::Decode(ctx, base, c)) {
     __imp__sub_829C0DB0(ctx, base);

@@ -20,6 +20,7 @@
 REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-26): sdk/src/system/xobject.cpp
 #if REX_PLATFORM_SWITCH
 extern "C" void RexSwitchStackWatermarks(bool on);  // fnxf_xiii (2026-10-26): sdk/src/core/threading_posix.cpp
+extern "C" void RexSwitchPerfAsyncPresentHold(int hold);  // fnxf_xiii (2026-12-28): sdk/src/ui/switch_perf.cpp
 #endif
 
 #include "cpu/fnxf_xiii_enhancements.h"
@@ -75,6 +76,9 @@ class FnxfXiiiApp : public rex::ReXApp {
       // first start (no fnxf_xiii_settings.ini) or with the left stick held pressed in; its settings applied at every
       // start. Before the shader pre-pass: when the shaders have to be compiled again (a new build), the menu does
       // not wait for it (the pre-pass reads none of the menu's settings).
+      // fnxf_xiii (2026-12-28, from FNXF XIII-2): the window's present helper (fnxf_xiii_async_present) is not started by the
+      // menu's or the pre-pass's frames: its thread's memory (144 KB) would lie among what they build, for the whole run.
+      RexSwitchPerfAsyncPresentHold(1);
       renut::nxs::RunBootMenu(user_data_root());  // fnxf_xiii (2026-10-28): the achievements
       // fnxf_xiii (2026-10-21): the game's shaders, found in its files, translated and compiled on the console before
       // the window exists (the pre-pass draws on it itself); at once when they all are already.
@@ -83,6 +87,7 @@ class FnxfXiiiApp : public rex::ReXApp {
       // fnxf_xiii (2026-10-26): the counts up to here (the pre-pass, when it compiled) as a part of their own.
       fnxf_xiii::PgoDump("prepass");
 #endif
+      RexSwitchPerfAsyncPresentHold(0);
 #endif
     }
 #endif

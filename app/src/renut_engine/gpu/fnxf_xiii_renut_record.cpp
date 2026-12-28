@@ -1,5 +1,6 @@
 // fnxf_xiii (package 28b): fnxf_xiii_renut_record_worker. See fnxf_xiii_renut_record.h.
 #include "renut_engine/gpu/fnxf_xiii_renut_record.h"
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include <atomic>
 #include <chrono>
@@ -94,7 +95,8 @@ std::atomic<uint64_t> g_commands{0}, g_chunks{0}, g_drains{0}, g_drain_wait_us{0
     g_direct_lists{0}, g_wakes{0};
 
 bool On() {
-  static const bool on = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(fnxf_xiii_renut_record_worker));
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(fnxf_xiii_renut_record_worker))); });
   return on && RecordWorkerAbOn();
 }
 

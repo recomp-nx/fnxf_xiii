@@ -2,6 +2,7 @@
  * @file    gpu/render/textures.cpp
  */
 #include "renut_engine/gpu/render/textures.h"
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include "renut_engine/frame_timing.h"  // fnxf_xiii (2026-11-05, fnxf_xiii_diag_vsync_timing: the bookkeeping by part)
 
@@ -786,7 +787,8 @@ void Retire(HostTexture &t);  // further down
 }  // namespace
 
 bool ParkOn() {
-  static const bool on = !REXCVAR_GET(fnxf_xiii_diag_no_texture_park);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(!REXCVAR_GET(fnxf_xiii_diag_no_texture_park)); });
   return on;
 }
 
@@ -1011,7 +1013,8 @@ bool UploadUntimed(HostTexture &t, const TextureFetch &fetch, bool defer_read) {
   // memexport untile kernel takes: PlanExportUntile's) has its larger levels untiled on the GPU: the CPU copies their
   // tiled storage (a straight copy, about a quarter of the untile's time) and stream_convert_cs untiles and swaps it.
   // Run 8b92fd2c: CPU untiling was 35-48 ms of each burst's 36-69 ms of uploads. Read at record time, as before.
-  static const bool cpu_untile = REXCVAR_GET(fnxf_xiii_diag_cpu_untile);
+  static std::atomic<int8_t> cpu_untile_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool cpu_untile = rex::OnceFlag(cpu_untile_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_cpu_untile)); });
   const TextureFormatInfo &tinfo = t.info;
   const bool gpu_untile = !cpu_untile && IsDeko3D() && !picture && !defer_read && fetch.Tiled() && !is_3d_data &&
                           !fetch.Stacked() &&
@@ -1740,7 +1743,8 @@ void ApplyUnlocksLocked() {
 // skipped (only the start of its memory changed since its last upload: other data moving in). Keeps the hash of the
 // last 64 KB of each such picture at its uploads.
 bool KeepLoadingPictureLocked(HostTexture &t, const TextureFetch &fetch) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_loading_picture_guard);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_loading_picture_guard)); });
   if (!on || t.width != 1280 || t.height != 720 || t.mip_levels != 1 || fetch.Tiled() ||
       fetch.Format() != GpuTextureFormat::FmtDXT1)
     return false;
@@ -2027,7 +2031,8 @@ void NoteGpuWriteLayoutLocked(plume::RenderTextureLayout layout) {
 }
 
 void VertexTextureBarrierLocked() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_deko3d_vertex_texture_barrier);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_deko3d_vertex_texture_barrier)); });
   if (!on || !IsDeko3D() || g_gpu_writes_since_vertex_barrier == 0)
     return;
   plume::RenderCommandList *cmd = Video::CommandListLocked();
@@ -2524,7 +2529,8 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
         // 2914-2915 were then uploaded again from guest memory at 2916 in 79 ms, every one with the content its address
         // had held before. Only when every level with pending results was made from a window (PlanExportUntile's
         // 'complete', no fallback): a level read from guest memory before the results came could be stale.
-        static const bool adopt_on = !REXCVAR_GET(fnxf_xiii_diag_no_export_adopt);
+        static std::atomic<int8_t> adopt_on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+        const bool adopt_on = rex::OnceFlag(adopt_on_once_, [&] { return bool(!REXCVAR_GET(fnxf_xiii_diag_no_export_adopt)); });
         if (adopt_on && t.export_adopt && t.uploaded && t.content_hash == 0 && hash) {
           t.export_adopt = false;
           t.content_hash = hash;
@@ -2906,7 +2912,8 @@ void MakeResolveMipsLocked(HostTexture *texture, const plume::RenderRect &rect);
 uint32_t PendingMipsLocked() { return g_mips_pending; }
 
 void UpdateResolveMipsLocked(HostTexture *texture, const plume::RenderRect &rect) {
-  static const bool lazy = REXCVAR_GET(fnxf_xiii_lazy_resolve_mips);
+  static std::atomic<int8_t> lazy_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool lazy = rex::OnceFlag(lazy_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_lazy_resolve_mips)); });
   if (!texture || !texture->extra_levels)
     return;
   if (!lazy || !IsDeko3D()) {
@@ -3049,7 +3056,8 @@ void MakeResolveMipsLocked(HostTexture *texture, const plume::RenderRect &rect) 
       std::string list;
       for (const auto &[wh, c] : sizes)
         list += fmt::format(" {}x{}: {:.1f}", wh.first, wh.second, double(c) / double(frames));
-      static const bool report = REXCVAR_GET(renut_gpu_profile) > 0.0;
+      static std::atomic<int8_t> report_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+      const bool report = rex::OnceFlag(report_once_, [&] { return bool(REXCVAR_GET(renut_gpu_profile) > 0.0); });
       if (report)
         RGPU_INFO("[mips] {:.1f} level chains a frame ({:.1f} levels), by texture size:{}",
                   double(calls) / double(frames), double(levels_made) / double(frames), list);
