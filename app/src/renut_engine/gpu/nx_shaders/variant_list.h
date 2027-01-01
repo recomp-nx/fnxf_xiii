@@ -37,12 +37,18 @@ struct VariantEntry {
 // the pre-pass compiles the twin of every listed variant and of every default variant. A twin's DKSH key is not the
 // hash of its text, as the other variants' is: it is made from its plain form's key (MotionTwinKey), so neither
 // the pre-pass nor the game keeps it anywhere or reads the shader's text for it.
-constexpr uint32_t kVariantWordFx = 914, kVariantMotionBit = 4;
-bool MotionVariant(const VariantEntry &e);
-// A motion-vector variant made its plain form: the bit cleared, the constant gone when nothing is left of it, no
-// tag and no key (they were the twin's). False: it was a plain one and is as it was.
-bool StripMotion(VariantEntry &e);
-uint64_t MotionTwinKey(uint64_t plain_key);
+// fnxf_xiii (2026-11-19): the same for constant 914's bit 0, the session's dynamic resolution (shader_common_glsl.h
+// renutDrsUv): a twin is a plain variant with one or both of the bits (kVariantFxMask), and its key is made from the
+// plain form's key and the bits (FxTwinKey). With dynamic resolution on every pipeline has bit 0, so the plain forms
+// are not drawn at all.
+constexpr uint32_t kVariantWordFx = 914, kVariantDrsBit = 1, kVariantMotionBit = 4;
+constexpr uint32_t kVariantFxMask = kVariantDrsBit | kVariantMotionBit;
+// The variant's twin bits (0: a plain one).
+uint32_t FxBits(const VariantEntry &e);
+// A twin made its plain form: the bits cleared, the constant gone when nothing is left of it, no tag and no key
+// (they were the twin's). The bits it had (0: it was a plain one and is as it was).
+uint32_t StripFx(VariantEntry &e);
+uint64_t FxTwinKey(uint64_t plain_key, uint32_t bits);
 
 // The variant's text, as plume's loadVariant makes it: the shader's GLSL with a define for each constant whose value
 // differs from the shader's default, in ascending id order, after the first line (#version).

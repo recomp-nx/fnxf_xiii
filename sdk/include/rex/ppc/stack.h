@@ -141,6 +141,7 @@ inline PPCContext& current_ctx() {
   return *rex::runtime::ThreadState::Get()->context();
 }
 inline uint8_t* current_base() {
+  if (uint8_t* window = rex::runtime::ThreadState::Get()->window) return window;  // fnxf_xiii (2026-12-27)
   return rex::system::kernel_state()->memory()->virtual_membase();
 }
 }  // namespace detail

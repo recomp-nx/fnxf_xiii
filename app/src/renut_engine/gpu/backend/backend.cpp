@@ -32,6 +32,9 @@
 
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/backend/memory_report.h"  // fnxf_xiii (2026-10-26): HeapRoomBytes
+#if defined(PLUME_DEKO3D)
+#include "renut_engine/gpu/nx_shaders/thread_alloc.h"  // fnxf_xiii (2026-11-30): the common pool
+#endif
 #include "renut_engine/gpu/fnxf_xiii_renut_record.h"  // fnxf_xiii (package 28b)
 REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-25): sdk/src/system/xobject.cpp
 
@@ -430,6 +433,23 @@ GpuMemoryUsage QueryGpuMemory(plume::RenderDevice *device) {
     // grow into the whole heap, and the cold ones go once less than fnxf_xiii_renut_textures_reserve_mb is left
     // (fnxf_xiii_renut_memory_policy). It was 0: no limit, the heap could run out.
     usage.local_budget = usage.local_used + HeapRoomBytes();
+    // fnxf_xiii (2026-11-30): with the common pool (nx_shaders/thread_alloc.h) the use is the image heap's and the
+    // budget what its images can still take: the free bytes inside its chunks, and the pieces the texture cache may
+    // still take (kImagePiecesMax in all, kTexturePiecesLeft of the free ones left to the other users). The heap's room
+    // no longer says anything about images: with the reservations it was 41-186 MB whatever the image heap held, under
+    // the reserve from a session's first seconds, so the cold textures were released all session (51,040 in session
+    // 116, with 360-460 MB of the image heap free) and the space they left served nobody.
+    if (renut::nxs::PoolReady()) {
+      constexpr uint32_t kTexturePiecesLeft = 2;
+      uint64_t free_bytes = 0;
+      uint32_t pieces = 0;
+      static_cast<plume::Deko3DDevice *>(device)->imageHeapUse(free_bytes, pieces);
+      const uint32_t free_pieces = renut::nxs::PoolFreePieces();
+      const uint32_t spare = free_pieces > kTexturePiecesLeft ? free_pieces - kTexturePiecesLeft : 0;
+      const uint32_t allowed = pieces < renut::nxs::kImagePiecesMax ? renut::nxs::kImagePiecesMax - pieces : 0;
+      usage.local_used = st.imageBytes;
+      usage.local_budget = usage.local_used + free_bytes + uint64_t(std::min(spare, allowed)) * (64ull << 20);
+    }
     usage.valid = true;
     return usage;
   }

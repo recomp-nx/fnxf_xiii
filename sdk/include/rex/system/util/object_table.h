@@ -10,6 +10,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -93,10 +94,27 @@ class ObjectTable {
     return (handle - XObject::kHandleBase) >> 2;
   }
   X_STATUS FindFreeSlot(uint32_t* out_slot);
+  // Port 589 (ds2-nx 4a53af4): RemoveHandle's work under the global critical region; the object to release (or null)
+  // goes to *out_release, for the caller to release once it has left the region (kernel_handle_release_unlocked).
+  X_STATUS RemoveHandleLocked(X_HANDLE handle, XObject** out_release);
   bool Resize(uint32_t new_capacity);
 
   rex::thread::global_critical_region global_critical_region_;
   std::mutex name_mutex_;
+  // blur-nx (2026-11-13, #56 of Blur's docs/cpu-near-exact-50-1113.md, exact): LookupObject takes this, not the
+  // global critical region (kernel_handle_lookup_own_lock). Every writer of table_, table_capacity_ or an entry's
+  // object holds the global critical region as before and this lock too, only around the write itself (no call out
+  // while holding it), so a lookup sees a whole entry and retains its object before a removal can release it.
+  // Order: the global critical region, then this.
+  std::mutex table_mutex_;
+  struct ScopedTableWriteLock;
+  struct alignas(64) ReaderStripe {
+    std::atomic<uint32_t> count{0};
+  };
+  static constexpr uint32_t kReaderStripes = 8;
+  ReaderStripe reader_stripes_[kReaderStripes];
+  std::atomic<uint32_t> writer_active_{0};
+  std::atomic<uint32_t> next_reader_stripe_{0};
   uint32_t table_capacity_ = 0;
   ObjectTableEntry* table_ = nullptr;
   uint32_t last_free_entry_ = 0;

@@ -26,6 +26,8 @@
 
 #include <arm_neon.h>
 
+#include <rex/ppc/split.h>
+
 #include <cstdint>
 
 namespace fnxf_xiii::native_vmath {
@@ -36,7 +38,8 @@ inline V Load(const uint8_t *base, uint32_t ea) {
   return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(base + (ea & ~0xFu))));
 }
 inline void Store(uint8_t *base, uint32_t ea, V v) {
-  vst1q_u8(base + (ea & ~0xFu), vrev32q_u8(vreinterpretq_u8_f32(v)));
+  const uint8x16_t bytes = vrev32q_u8(vreinterpretq_u8_f32(v));
+  REX_SPLIT_STORE16(ea & ~0xFu, bytes, vst1q_u8(base + (ea & ~0xFu), bytes));  // rex/ppc/split.h
   // fnxf_xiii (2026-10-24): the store card of the block's page, as the generated stvx does (tools/store_cards.py; the
   // cards are the guest window's first MB, at base).
   base[(ea & ~0xFu) >> 12] = 0;
@@ -53,10 +56,13 @@ inline V Fmax(V n, V m) { V d; asm volatile("fmax %0.4s, %1.4s, %2.4s" : "=w"(d)
 inline V Fmla(V acc, V n, V m) { asm volatile("fmla %0.4s, %1.4s, %2.4s" : "+w"(acc) : "w"(n), "w"(m)); return acc; }
 
 // sub_82226FB0(out r3, b r4, a r5): out[i] = a[i].x * b0 + a[i].y * b1 + a[i].z * b2 + a[i].w * b3.
-template <class Ctx> void MatrixMultiply(Ctx &ctx, uint8_t *base) {
+// The loads and stores are the caller's (load_a, load_b: (ea) -> V; store: (offset or ea, V)); MatrixMultiply below is this on the guest memory.
+// Always inlined: out of line, the lambdas would take the frame's address out of the caller.
+template <class Ctx, class LoadA, class LoadB, class StoreOut>
+[[gnu::always_inline]] inline void MatrixMultiplyWith(Ctx &ctx, LoadA &&load_a, LoadB &&load_b, StoreOut &&store) {
   const uint32_t out = ctx.r3.u32, b = ctx.r4.u32, a = ctx.r5.u32;
-  const V a0 = Load(base, a), a1 = Load(base, a + 16), a2 = Load(base, a + 32), a3 = Load(base, a + 48);
-  const V b0 = Load(base, b), b1 = Load(base, b + 16), b2 = Load(base, b + 32), b3 = Load(base, b + 48);
+  const V a0 = load_a(a), a1 = load_a(a + 16), a2 = load_a(a + 32), a3 = load_a(a + 48);
+  const V b0 = load_b(b), b1 = load_b(b + 16), b2 = load_b(b + 32), b3 = load_b(b + 48);
   ctx.fpscr.enableFlushMode();
   // the original's trace, t1..t16
   const V t1 = Fmul(b0, Splat<0>(a0));
@@ -75,13 +81,17 @@ template <class Ctx> void MatrixMultiply(Ctx &ctx, uint8_t *base) {
   const V t14 = Fmla(t12, Splat<3>(a0), b3);
   const V t15 = Fmla(t11, Splat<3>(a1), b3);
   const V t16 = Fmla(t13, b3, Splat<3>(a2));
-  Store(base, out, t14);
-  Store(base, out + 16, t15);
-  Store(base, out + 32, t16);
-  Store(base, out + 48, t10);
+  store(out, t14);
+  store(out + 16, t15);
+  store(out + 32, t16);
+  store(out + 48, t10);
   ctx.r9.s64 = 16;
   ctx.r10.s64 = 32;
   ctx.r11.s64 = 48;
+}
+template <class Ctx> void MatrixMultiply(Ctx &ctx, uint8_t *base) {
+  const auto load = [base](uint32_t ea) { return Load(base, ea); };
+  MatrixMultiplyWith(ctx, load, load, [base](uint32_t ea, V v) { Store(base, ea, v); });
 }
 
 // sub_822271E0(out r3, box r4, m r5): the box (min at r4, max at r4 + 16) through the matrix m (rows m0..m3 at r5):

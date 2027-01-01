@@ -3,6 +3,8 @@
  */
 #include "renut_engine/gpu/guest/callbacks.h"
 
+#include <rex/system/thread_state.h>
+#include <utility>
 #include <atomic>
 #include <deque>
 #include <mutex>
@@ -91,6 +93,10 @@ void RunReadyCallbacks() {
     g_waiting.store(g_callbacks.size(), std::memory_order_release);
     g_running = true;
   }
+  // fnxf_xiii (2026-12-27): on the game's own memory, whichever thread is here: the drawing thread has a copy of its own of a part of it
+  // (rex/ppc/split.h), and a callback that counted up a semaphore there (822F9EF0) did not see who waited for it.
+  auto *const thread = rex::runtime::ThreadState::Get();
+  uint8_t *const window = thread ? std::exchange(thread->window, nullptr) : nullptr;
   for (const Callback &callback : ready) {
     PPCFunc *function = rex::runtime::ResolveIndirectFunction(callback.function);
     if (!function) {
@@ -99,6 +105,8 @@ void RunReadyCallbacks() {
     }
     rex::ppc::GuestToHostFunction<void>(function, callback.context);
   }
+  if (thread)
+    thread->window = window;
   {
     std::lock_guard lock(g_mutex);
     g_running = false;

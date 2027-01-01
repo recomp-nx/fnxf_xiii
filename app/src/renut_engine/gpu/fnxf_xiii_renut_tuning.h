@@ -92,12 +92,12 @@ void LatchTuning();
   return g_latched;
 }
 
-// A relative path from a key (renut_pipeline_list) next to the executable rather than in the working directory, which
+// A relative path next to the executable rather than in the working directory, which
 // the Switch's loader does not promise to be the NRO's folder (fnxf_xiii's own caches live there too).
 std::filesystem::path NextToExecutable(const std::string &path);
 
 // fnxf_xiii (2026-10-23): the shader data (the shader store, the DKSH cache, the intermediates, the container cache, the
-// variant and pipeline lists) in a "shaders" folder next to the executable. The first call makes the folder and moves
+// variant list) in a "shaders" folder next to the executable. The first call makes the folder and moves
 // those files there from the executable's folder, where earlier versions kept them (a rename: nothing is compiled
 // again). Logs stay next to the executable. An absolute path is returned as it is.
 std::filesystem::path ShaderDataPath(const std::string &path);

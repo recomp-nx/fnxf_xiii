@@ -1090,7 +1090,7 @@ bool ShowMenu(Settings &s, PadState &pad) {
         u32 stride = 0;
         auto *pixels = static_cast<uint32_t *>(framebufferBegin(&fb, &stride));
         screen.DrawMenu(pixels, stride / 4, m);
-        framebufferEnd(&fb);
+        sfb.End();
         drawn++;
       } else if (have_fb && drawn < 2 && level > 0) {
         const Choice &c = g_choices[s.language];
@@ -1146,7 +1146,7 @@ bool ShowMenu(Settings &s, PadState &pad) {
         u32 stride = 0;
         auto *pixels = static_cast<uint32_t *>(framebufferBegin(&fb, &stride));
         screen.DrawMenu(pixels, stride / 4, m);
-        framebufferEnd(&fb);
+        sfb.End();
         drawn++;
       } else if (have_fb && drawn < 2) {
         const Strings &t = g_choices[s.language].strings;
@@ -1177,7 +1177,7 @@ bool ShowMenu(Settings &s, PadState &pad) {
         u32 stride = 0;
         auto *pixels = static_cast<uint32_t *>(framebufferBegin(&fb, &stride));
         screen.DrawMenu(pixels, stride / 4, m);
-        framebufferEnd(&fb);
+        sfb.End();
         drawn++;
       } else {
         svcSleepThread(16'000'000);
@@ -1238,6 +1238,23 @@ bool ScreenFramebuffer::Open(bool want_1080p) {
   if (open)
     RexSwitchPerfResolution(w, h);
   return open;
+}
+
+bool ScreenFramebuffer::End() {
+  if (!open)
+    return false;
+  NWindow *win = nwindowGetDefault();
+  if (win->cur_slot < 0 || win->cur_slot >= s32(fb.num_fbs)) {
+    static int logged = 0;
+    if (logged++ < 4)
+      REXLOG_WARN("[menu] the screen's frame is not shown: the window holds no buffer of ours (slot {}, slots configured "
+                  "{:#x}, requested {:#x}, connected {}, {}x{}, format {:#x}; the framebuffer {} buffers of {} bytes)",
+                  win->cur_slot, uint64_t(win->slots_configured), uint64_t(win->slots_requested), win->is_connected,
+                  win->width, win->height, win->format, fb.num_fbs, fb.fb_size);
+    return false;
+  }
+  framebufferEnd(&fb);
+  return true;
 }
 
 void ScreenFramebuffer::Close() {

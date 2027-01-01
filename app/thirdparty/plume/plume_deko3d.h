@@ -488,6 +488,7 @@ namespace plume {
         void discardTexture(const RenderTexture *texture) override;
         void resetQueryPool(const RenderQueryPool *queryPool, uint32_t queryFirstIndex, uint32_t queryCount) override;
         void writeTimestamp(const RenderQueryPool *queryPool, uint32_t queryIndex) override;
+        void writeSamplesPassed(const RenderQueryPool *queryPool, uint32_t queryIndex) override;  // fnxf_xiii (2026-11-18)
 
         // fnxf_xiii: the blend constant (BLEND_FACTOR), which plume has no call for.
         void setBlendConstant(const float rgba[4]);
@@ -503,6 +504,11 @@ namespace plume {
         // fnxf_xiii (2026-10-19, render-thread proposal 13): per-draw counters of this list, added to the totals at end()
         // (no atomic read-modify-write per draw: the A57 has no LSE).
         uint64_t statDraws = 0, statWindowDraws = 0;
+        // fnxf_xiii (2026-12-30, from tw2de): the pipeline of the last draw while its uniform buffers and textures are still bound; whether the next draw has all of them
+        // (Deko3DDrawMesh); and the buffer at slot 0.
+        const Deko3DGraphicsPipeline *drawnPipeline = nullptr;
+        bool nextRepeats = false;
+        DkBufExtents meshStream = {0, 0};
         void emitBarrier(DkBarrier mode, uint32_t invalidate);
         void flushBarriers() {
             if (pendingBarrier)
@@ -591,6 +597,7 @@ namespace plume {
             DkMemBlock block = nullptr;
             uint32_t size = 0;
             std::vector<std::pair<uint32_t, uint32_t>> freeList; // offset, size, sorted by offset
+            bool piece = false; // fnxf_xiii (2026-11-30): its storage is a piece of the pool (Deko3DOptions)
         };
         std::mutex heapMutex;
         std::vector<Chunk> chunks;
@@ -723,7 +730,8 @@ namespace plume {
         bool endCapture() override { return false; }
 
         // internal
-        DkMemBlock makeBlock(uint32_t size, uint32_t flags, const char *what);
+        // fnxf_xiii (2026-11-30): pooled, if given: whether the storage is a piece or block of the pool.
+        DkMemBlock makeBlock(uint32_t size, uint32_t flags, const char *what, bool *pooled = nullptr);
         void destroyBlock(DkMemBlock block);
         // PLUME_DEKO3D_GUARDS (debug builds): every block's storage has guard bytes after it, checked here.
         void checkGuards();
@@ -732,13 +740,19 @@ namespace plume {
             uint8_t *storage;
             uint32_t size;
             const char *what;
+            bool pooled = false; // fnxf_xiii (2026-11-30): its storage is the pool's
         };
         std::mutex guardMutex;
         std::vector<GuardedBlock> guarded;
         // fnxf_xiii (2026-10-26): the memory blocks alive now, by what they are for (makeBlock's 'what'), and where their
         // storage is (the buffer arena or the heap); the arena's use. One line, for the memory report.
         std::string blockCensus();
-        bool imageAlloc(uint32_t size, uint32_t alignment, Deko3DImageAlloc &out);
+        // fnxf_xiii (2026-11-30): 'cache': an image of the texture cache (Deko3DOptions::imagePiecesMax).
+        bool imageAlloc(uint32_t size, uint32_t alignment, Deko3DImageAlloc &out, bool cache = false);
+        // fnxf_xiii (2026-11-30): what the image heap holds: the free bytes inside its chunks, and how many of its
+        // chunks are pieces of the pool (the texture budget: backend.cpp QueryGpuMemory).
+        void imageHeapUse(uint64_t &freeBytes, uint32_t &pieces);
+        void trimImageHeapLocked(); // with heapMutex held: empty chunks given back (imagePiecesKeepBelow)
         void retire(const Deko3DImageAlloc &image, DkMemBlock block);
         void collectRetired();
         void noteSubmission(); // after a submission: a fence for its serial
@@ -765,8 +779,17 @@ namespace plume {
 
     // fnxf_xiii: the blend constant on a deko3d command list (false when the list is not one).
     bool Deko3DSetBlendConstant(RenderCommandList *commandList, const float rgba[4]);
+    // fnxf_xiii (2026-11-26, fnxf_xiii_edram_stencil): drop the queue's Zcull data of the bound depth target after draws
+    // whose stencil writes Zcull does not follow (a pixel shader that discards, writing one bit of the stencil a pass):
+    // it kept the clear's value and passed the next stencil-tested draws without testing them (false: not a deko3d list).
+    bool Deko3DInvalidateZcull(RenderCommandList *commandList, const RenderTexture *depthTarget);
+    // fnxf_xiii (2026-11-26): whether a deko3d graphics pipeline has all its shaders (its draws are dropped when not).
+    bool Deko3DPipelineValid(const RenderPipeline *pipeline);
     // fnxf_xiii: the memexport buffer of the next draws (storage binding 14 of the graphics stages).
     bool Deko3DBindMemExport(RenderCommandList *commandList, const RenderBuffer *buffer);
+    // fnxf_xiii (2026-11-18): a query pool's reports as the CPU sees them (uncached; 16 bytes each: the
+    // counter, then the GPU timestamp), or null.
+    const volatile uint64_t *Deko3DQueryReports(const RenderQueryPool *queryPool);
     // fnxf_xiii (2026-10-30): a buffer over memory the caller owns: a memory block made over it (DkMemBlockMaker::storage,
     // 4 KB-aligned and a multiple of 4 KB), CPU-cached (the caller's mapping of cached memory: map(range) invalidates and
     // unmap(range) cleans its lines as a HOST_CACHED buffer's) and GPU-cached or not. Null when deko3d cannot map it
@@ -787,6 +810,15 @@ namespace plume {
     // buffer at 'address'; and the CPU's copy of the shared constants bound textures are read from (bindTextures), for
     // a shared uniform buffer the renderer pushes (nullptr: read where the bound buffer's memory is, as before).
     bool Deko3DBindUniform(RenderCommandList *commandList, uint32_t slot, uint64_t address, uint32_t size);
+    // fnxf_xiii (2026-12-30, from tw2de): a mesh of one stream and its indexed draw. repeats: the pipeline, the uniform buffers and the texture words are those of the
+    // draw recorded last (nothing was recorded in between but constants): not looked at again.
+    struct Deko3DMesh {
+        RenderVertexBufferView stream;  // slot 0
+        RenderIndexBufferView indices;
+        uint32_t indexCount = 0, instanceCount = 0;
+        bool repeats = false;
+    };
+    void Deko3DDrawMesh(RenderCommandList *commandList, const Deko3DMesh &mesh);
     bool Deko3DPushUniform(RenderCommandList *commandList, uint64_t address, uint32_t uboSize, uint32_t offset,
                            const void *data, uint32_t size);
     bool Deko3DSetSharedWords(RenderCommandList *commandList, const void *cpu, uint32_t size);
@@ -864,6 +896,22 @@ namespace plume {
         // MB block (NO MEMORY, the draws without their buffers). Full: the heap, as before. 0: no arena.
         uint32_t bufferArenaMB = 0;
         uint32_t bufferArenaMinMB = 4;
+        // fnxf_xiii (2026-11-30): the application's common pool of 64 MB pieces (ImageChunkSize), in place of the
+        // two reservations above when all four functions are set. poolPieceTake: a whole piece for an image heap
+        // chunk, or null. poolBlockAlloc: the storage of a buffer or shader code block of bufferArenaMinMB and up
+        // (64 MB at most), or null: the heap then, as when the arena is full. poolFree: true if the storage was the
+        // pool's (it is given back). poolFreePieces: the pieces nobody holds.
+        // imagePiecesMax: the most pieces the image heap holds for the texture cache's images; one past that gets a
+        // chunk of its own from the heap. Render targets are not limited. Without the limit the cache takes every
+        // free piece early in a session and, where each chunk keeps something lasting, never gives one back.
+        // imagePiecesKeepBelow: an empty chunk gives its piece back once fewer than this many pieces are free (one
+        // empty chunk always stays: a texture set that goes and comes does not destroy and make a block each time).
+        void *(*poolPieceTake)() = nullptr;
+        void *(*poolBlockAlloc)(size_t bytes) = nullptr;
+        bool (*poolFree)(void *storage) = nullptr;
+        uint32_t (*poolFreePieces)() = nullptr;
+        uint32_t imagePiecesMax = 8;
+        uint32_t imagePiecesKeepBelow = 4;
         // fnxf_xiii (2026-10-22): alpha to coverage dithered over neighbouring pixels (deko3d's default).
         bool alphaToCoverageDither = true;
         bool zcull = false;
@@ -904,9 +952,10 @@ namespace plume {
         // waits for the work before it but keeps the texture cache: only a read after a write needs it invalidated,
         // and that read's own transition does it.
         bool leanBarriers = false;
-        // fnxf_xiii (2026-11-13, from renut_nx_ultimate_base's sasrt_gpu_tiled_cache): Maxwell's tiled caching (binning),
-        // which NVN uses and deko3d leaves off: on at every command list's start, the tiles flushed before a full barrier
-        // (the copy engine reads memory). Off by default in FF XIII (2026-11-17: 2.1 ms slower a frame).
+        // fnxf_xiii (2026-11-13, from renut_nx_ultimate_base's sasrt_gpu_tiled_cache): Maxwell's tiled caching
+        // (binning), which NVN uses and deko3d leaves off: on at every command list's start, the tiles flushed before a
+        // full barrier (the copy engine reads memory). Not
+        // measured in this game.
         bool tiledCache = false;
     };
     void Deko3DSetOptions(const Deko3DOptions &options);

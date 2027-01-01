@@ -2,6 +2,8 @@
  * @file    gpu/render/graphics_options.cpp
  */
 #include "renut_engine/gpu/render/graphics_options.h"
+#include <atomic>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/gpu/render/surfaces.h"
 
 #include <algorithm>
@@ -38,7 +40,8 @@ REXCVAR_DEFINE_STRING(renut_anisotropic_filtering, "Game", "Nuts&Bolts/Graphics"
                       "16x.")
     .allowed({"Game", "2x", "4x", "8x", "16x"});
 
-REXCVAR_DEFINE_STRING(renut_post_process_precision, "High", "Nuts&Bolts/Graphics",
+// fnxf_xiii (2026-12-28): "Game" by default (was "High"): half the memory traffic of these targets.
+REXCVAR_DEFINE_STRING(renut_post_process_precision, "Game", "Nuts&Bolts/Graphics",
                       "Precision of the bloom, depth of field and SSAO buffers: Game keeps the "
                       "console's 8 bits (faint glow shows as blobs sliding over dark areas), High "
                       "uses 16 bits.")
@@ -196,8 +199,10 @@ static bool DisplayIs1080p(bool docked) {
 // fnxf_xiii (2026-11-07, fnxf_xiii_diag_output): whether the output is 1920x1080 now (docked at a 1080p display
 // resolution), read at each frame's latch.
 static bool Output1080pNow() {
-  static const int32_t mode = REXCVAR_GET(fnxf_xiii_diag_output);
-  static const bool able = mode != 1 && IsDeko3D();
+  static std::atomic<uint64_t> mode_once_{0};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const int32_t mode = rex::OnceValue<int32_t>(mode_once_, [&] { return REXCVAR_GET(fnxf_xiii_diag_output); });
+  static std::atomic<int8_t> able_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool able = rex::OnceFlag(able_once_, [&] { return bool(mode != 1 && IsDeko3D()); });
   if (!able)
     return false;
   if (mode == 2)
@@ -269,8 +274,8 @@ RenderScale SurfaceRenderScale(const d3d::SurfaceDesc &desc, RenderScale resolut
   // fnxf_xiii (2026-11-07, dynamic resolution): the scene's targets (multisampled, and the rest but the shadow maps, the
   // post-processing buffers and the output's 1280x720 ones) are drawn at the frame's dynamic resolution
   // (dynamic_resolution.h).
-  RenderScale scene = resolution;
-  scene.drs = DrsOn();
+  // fnxf_xiii (2026-12-31): or made at the drawn size (fnxf_xiii_drs_sized_targets, dynamic_resolution.h).
+  RenderScale scene = DrsTargetScale(resolution);
   if ((u32(desc.SurfaceInfo) >> 16) & 3)
     return scene;  // multisampled: the scene's
   const u32 width = d3d::SurfaceWidth(desc.Size);
@@ -278,7 +283,7 @@ RenderScale SurfaceRenderScale(const d3d::SurfaceDesc &desc, RenderScale resolut
   // fnxf_xiii (2026-11-07, dynamic resolution): a 1280x720 scene's 1280x720 targets drawn after its picture's copy (the
   // copy's, the HUD's: promoted, as for a 1920x1080 output below) are the output's at a 1280x720 output too: not
   // dynamic (the copy scales the drawn part up to them).
-  if (scene.drs && !g_latched.output_1080p && width == 1280 && height == 720 && fnxf_xiii::RenderHeight() == 720 &&
+  if (DrsOn() && !g_latched.output_1080p && width == 1280 && height == 720 && fnxf_xiii::RenderHeight() == 720 &&
       g_output_phase && g_promoted.count(OutputTargetKey(desc)))
     return {};
   // fnxf_xiii (2026-11-08): a 1600x900 / 1024x576 / 1920x1080 scene's targets of its size promoted in the output phase

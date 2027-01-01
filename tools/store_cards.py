@@ -25,7 +25,7 @@ The inline memcpy / memset of tools/inline_memcalls.py need no cards: they never
 ranges themselves, as do the other host writers of guest memory.
 
 Shared cards (2026-10-24): Renut also counts a page as written when the card of the page before it is (above), so one
-card at base + dmin covers every byte in [base + dmin, base + dmin + 4096). Stores through the same guest register
+card at base + dmin covers every byte in [base + dmin, base + dmin + 4096); since 2027-01-01 the step uses 1024 of them (SPAN). Stores through the same guest register
 (ctx.rN.u32 + d) in straight-line code, with no write to that register between them and all their bytes inside one such
 4 KB span, share one card: the earlier ones become plain stores and the last one marks the card of the lowest address,
 REX_STORE_Un_CB(back, ea, v) (back = its offset minus the lowest). The card stays after every store it answers for. A
@@ -55,6 +55,10 @@ SYNC_CAS = '__sync_bool_compare_and_swap(reinterpret_cast<'
 EA_SET = re.compile(r'^\s*ea = (.*);\s*$')
 INSN = re.compile(r'^\s*// ')
 
+# The bytes one shared card may stand for. 2027-01-01: 1024, was 4096: the split copies of a page that only the card before it speaks for these first bytes
+# alone (app/src/cpu/fnxf_xiii_split.cpp kSpill).
+SPAN = 1024
+
 MARKER = '// fnxf_xiii: the store cards (tools/store_cards.py)'
 END = '// (end of the macros of tools/store_cards.py)\n'
 MACROS = MARKER + '''
@@ -63,39 +67,59 @@ MACROS = MARKER + '''
 // instead of hashing them at every kick (fnxf_xiii_renut_store_cards). A store marks its first byte's page; one that runs
 // into the next page (unaligned) does not mark that one, so Renut reads a page's card together with the page before's.
 #ifndef REX_CARD
+// fnxf_xiii (2026-12-27, the split): REX_SPLIT_STORE: the drawing thread's stores go to both copies (rex/ppc/split.h)
+#include <rex/ppc/split.h>
 #if defined(REX_STORE_CARDS_OFF)
 #define REX_CARD(ea) ((void)0)
 #else
 #define REX_CARD(ea) ((void)(*(u8*)(base + ((u32)(ea) >> 12)) = 0))
 #endif
-#define REX_STORE_D_U8_C(r, d, y) \
-  ({ const u32 rex_card_r_ = (u32)(r); REX_STORE_D_U8(rex_card_r_, d, y); REX_CARD(rex_card_r_ + (u32)(d)); })
-#define REX_STORE_D_U16_C(r, d, y) \
-  ({ const u32 rex_card_r_ = (u32)(r); REX_STORE_D_U16(rex_card_r_, d, y); REX_CARD(rex_card_r_ + (u32)(d)); })
-#define REX_STORE_D_U32_C(r, d, y) \
-  ({ const u32 rex_card_r_ = (u32)(r); REX_STORE_D_U32(rex_card_r_, d, y); REX_CARD(rex_card_r_ + (u32)(d)); })
-#define REX_STORE_D_U64_C(r, d, y) \
-  ({ const u32 rex_card_r_ = (u32)(r); REX_STORE_D_U64(rex_card_r_, d, y); REX_CARD(rex_card_r_ + (u32)(d)); })
-#define REX_STORE_U8_C(x, y) ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U8(rex_card_ea_, y); REX_CARD(rex_card_ea_); })
-#define REX_STORE_U16_C(x, y) ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U16(rex_card_ea_, y); REX_CARD(rex_card_ea_); })
-#define REX_STORE_U32_C(x, y) ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U32(rex_card_ea_, y); REX_CARD(rex_card_ea_); })
-#define REX_STORE_U64_C(x, y) ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U64(rex_card_ea_, y); REX_CARD(rex_card_ea_); })
+#define REX_STORE_D_U8_C(r, d, y) REX_STORE_U8_C((u32)(r) + (u32)(d), y)
+#define REX_STORE_D_U16_C(r, d, y) REX_STORE_U16_C((u32)(r) + (u32)(d), y)
+#define REX_STORE_D_U32_C(r, d, y) REX_STORE_U32_C((u32)(r) + (u32)(d), y)
+#define REX_STORE_D_U64_C(r, d, y) REX_STORE_U64_C((u32)(r) + (u32)(d), y)
+#define REX_STORE_U8_C(x, y) \
+  ({ const u32 rex_card_ea_ = (u32)(x); const u8 rex_v_ = (u8)(y); REX_SPLIT_STORE(rex_card_ea_, 1, (u8)(rex_v_), REX_STORE_U8(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_); })
+#define REX_STORE_U16_C(x, y) \
+  ({ const u32 rex_card_ea_ = (u32)(x); const u16 rex_v_ = (u16)(y); REX_SPLIT_STORE(rex_card_ea_, 2, __builtin_bswap16(rex_v_), REX_STORE_U16(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_); })
+#define REX_STORE_U32_C(x, y) \
+  ({ const u32 rex_card_ea_ = (u32)(x); const u32 rex_v_ = (u32)(y); REX_SPLIT_STORE(rex_card_ea_, 4, __builtin_bswap32(rex_v_), REX_STORE_U32(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_); })
+#define REX_STORE_U64_C(x, y) \
+  ({ const u32 rex_card_ea_ = (u32)(x); const u64 rex_v_ = (u64)(y); REX_SPLIT_STORE(rex_card_ea_, 8, __builtin_bswap64(rex_v_), REX_STORE_U64(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_); })
 #define REX_STORE_U8_CB(back, x, y) \
-  ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U8(rex_card_ea_, y); REX_CARD(rex_card_ea_ - (u32)(back)); })
+  ({ const u32 rex_card_ea_ = (u32)(x); const u8 rex_v_ = (u8)(y); REX_SPLIT_STORE(rex_card_ea_, 1, (u8)(rex_v_), REX_STORE_U8(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_ - (u32)(back)); })
 #define REX_STORE_U16_CB(back, x, y) \
-  ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U16(rex_card_ea_, y); REX_CARD(rex_card_ea_ - (u32)(back)); })
+  ({ const u32 rex_card_ea_ = (u32)(x); const u16 rex_v_ = (u16)(y); REX_SPLIT_STORE(rex_card_ea_, 2, __builtin_bswap16(rex_v_), REX_STORE_U16(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_ - (u32)(back)); })
 #define REX_STORE_U32_CB(back, x, y) \
-  ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U32(rex_card_ea_, y); REX_CARD(rex_card_ea_ - (u32)(back)); })
+  ({ const u32 rex_card_ea_ = (u32)(x); const u32 rex_v_ = (u32)(y); REX_SPLIT_STORE(rex_card_ea_, 4, __builtin_bswap32(rex_v_), REX_STORE_U32(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_ - (u32)(back)); })
 #define REX_STORE_U64_CB(back, x, y) \
-  ({ const u32 rex_card_ea_ = (u32)(x); REX_STORE_U64(rex_card_ea_, y); REX_CARD(rex_card_ea_ - (u32)(back)); })
+  ({ const u32 rex_card_ea_ = (u32)(x); const u64 rex_v_ = (u64)(y); REX_SPLIT_STORE(rex_card_ea_, 8, __builtin_bswap64(rex_v_), REX_STORE_U64(rex_card_ea_, rex_v_)); REX_CARD(rex_card_ea_ - (u32)(back)); })
 #define REX_STVLX_C(ea, v) do { REX_STVLX(ea, v); REX_CARD(ea); } while (0)
 #define REX_STVRX_C(ea, v) do { REX_STVRX(ea, v); REX_CARD(ea); } while (0)
 #define REX_MM_STORE_U8_C(a, v) do { const u32 rex_card_ea_ = (u32)(a); REX_MM_STORE_U8(rex_card_ea_, v); REX_CARD(rex_card_ea_); } while (0)
 #define REX_MM_STORE_U16_C(a, v) do { const u32 rex_card_ea_ = (u32)(a); REX_MM_STORE_U16(rex_card_ea_, v); REX_CARD(rex_card_ea_); } while (0)
 #define REX_MM_STORE_U32_C(a, v) do { const u32 rex_card_ea_ = (u32)(a); REX_MM_STORE_U32(rex_card_ea_, v); REX_CARD(rex_card_ea_); } while (0)
 #define REX_MM_STORE_U64_C(a, v) do { const u32 rex_card_ea_ = (u32)(a); REX_MM_STORE_U64(rex_card_ea_, v); REX_CARD(rex_card_ea_); } while (0)
-#define REX_GUEST_CAS_C(ea, p, e, d) (REX_CARD(ea), REX_GUEST_CAS(p, e, d))
-#define REX_SYNC_CAS_C(ea, p, e, d) (REX_CARD(ea), __sync_bool_compare_and_swap(p, e, d))
+// (fnxf_xiii 2026-12-27: the first window's word; the drawing's copy of it after, so that a failed one reads the word anew)
+#define REX_GUEST_CAS_C(ea, p, e, d) \
+  ({ REX_CARD(ea); const bool rex_cas_ = REX_GUEST_CAS(REX_REAL_BASE(p), e, d); REX_SPLIT_REFRESH(ea, sizeof(*(p))); rex_cas_; })
+#define REX_SYNC_CAS_C(ea, p, e, d) \
+  ({ REX_CARD(ea); const bool rex_cas_ = __sync_bool_compare_and_swap(REX_REAL_BASE(p), e, d); REX_SPLIT_REFRESH(ea, sizeof(*(p))); rex_cas_; })
+#define REX_VEC_STORE_C(store, type, ea, ...) \
+  do { const auto rex_vec_ = (__VA_ARGS__); REX_CARD(ea); REX_SPLIT_STORE16(ea, rex_vec_, store(type REX_RAW_ADDR(ea), rex_vec_)); } while (0)
+// (tools/split_stores.py: a store that marks no card, as a later one near it does)
+#define REX_STORE_D_U8_T(r, d, y) REX_STORE_U8_T((u32)(r) + (u32)(d), y)
+#define REX_STORE_U8_T(x, y) \
+  ({ const u32 rex_thr_ea_ = (u32)(x); const u8 rex_v_ = (u8)(y); REX_SPLIT_STORE(rex_thr_ea_, 1, (u8)(rex_v_), REX_STORE_U8(rex_thr_ea_, rex_v_));  })
+#define REX_STORE_D_U16_T(r, d, y) REX_STORE_U16_T((u32)(r) + (u32)(d), y)
+#define REX_STORE_U16_T(x, y) \
+  ({ const u32 rex_thr_ea_ = (u32)(x); const u16 rex_v_ = (u16)(y); REX_SPLIT_STORE(rex_thr_ea_, 2, __builtin_bswap16(rex_v_), REX_STORE_U16(rex_thr_ea_, rex_v_));  })
+#define REX_STORE_D_U32_T(r, d, y) REX_STORE_U32_T((u32)(r) + (u32)(d), y)
+#define REX_STORE_U32_T(x, y) \
+  ({ const u32 rex_thr_ea_ = (u32)(x); const u32 rex_v_ = (u32)(y); REX_SPLIT_STORE(rex_thr_ea_, 4, __builtin_bswap32(rex_v_), REX_STORE_U32(rex_thr_ea_, rex_v_));  })
+#define REX_STORE_D_U64_T(r, d, y) REX_STORE_U64_T((u32)(r) + (u32)(d), y)
+#define REX_STORE_U64_T(x, y) \
+  ({ const u32 rex_thr_ea_ = (u32)(x); const u64 rex_v_ = (u64)(y); REX_SPLIT_STORE(rex_thr_ea_, 8, __builtin_bswap64(rex_v_), REX_STORE_U64(rex_thr_ea_, rex_v_));  })
 #endif  // REX_CARD
 ''' + END
 
@@ -228,7 +252,7 @@ def group_cards(lines, counts):
             w, reg, d = m.group(2), m.group(3), int(m.group(4) or 0)
             end = d + int(w) // 8
             g = groups.get(reg)
-            if g is not None and max(g[1], end) - min(g[0], d) > 4096:
+            if g is not None and max(g[1], end) - min(g[0], d) > SPAN:
                 close(reg)
                 g = None
             if g is None:

@@ -11,8 +11,11 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <new>
 #include <dirent.h>
+#include <sys/stat.h>
 #include <mutex>
 
 REXCVAR_DEFINE_STRING(fnxf_xiii_lang, "", "Game/Language",
@@ -166,26 +169,49 @@ void ReadLanguageIni(LangPack &pack) {
 
 }  // namespace
 
+// fnxf_xiii (2026-12-02): the pack and whether it is read, here (GetLangPack's own statics and a std::once_flag before:
+// read once for good). CloseLangPack empties it and the next GetLangPack reads it again.
+namespace {
+LangPack g_pack;
+bool g_pack_ok = false;
+std::atomic<bool> g_pack_read{false};
+std::mutex g_pack_mutex;
+}  // namespace
+
 const LangPack *GetLangPack() {
-  static LangPack pack;
-  static bool ok = false;
-  static std::once_flag once;
-  std::call_once(once, [] {
-    pack.name = REXCVAR_GET(fnxf_xiii_lang);
-    if (pack.name.empty())
-      return;
-    ok = ReadZip("sdmc:/switch/fnxf_xiii/lang/" + pack.name + ".zip", pack);
-    if (ok) {
-      ReadLanguageIni(pack);
-      REXLOG_INFO("[lang] {} ({}, over the game's {}){}{}", pack.display_name, pack.name, pack.base,
-                  pack.credits.empty() ? "" : ": ", pack.credits);
+  if (!g_pack_read.load(std::memory_order_acquire)) {
+    std::lock_guard<std::mutex> lock(g_pack_mutex);
+    if (!g_pack_read.load(std::memory_order_relaxed)) {
+      mkdir("sdmc:/switch/fnxf_xiii/lang", 0777);  // fnxf_xiii (2026-11-11): made when missing
+      g_pack.name = REXCVAR_GET(fnxf_xiii_lang);
+      if (!g_pack.name.empty()) {
+        g_pack_ok = ReadZip("sdmc:/switch/fnxf_xiii/lang/" + g_pack.name + ".zip", g_pack);
+        if (g_pack_ok) {
+          ReadLanguageIni(g_pack);
+          REXLOG_INFO("[lang] {} ({}, over the game's {}){}{}", g_pack.display_name, g_pack.name, g_pack.base,
+                      g_pack.credits.empty() ? "" : ": ", g_pack.credits);
+        }
+      }
+      g_pack_read.store(true, std::memory_order_release);
     }
-  });
-  return ok ? &pack : nullptr;
+  }
+  return g_pack_ok ? &g_pack : nullptr;
+}
+
+void CloseLangPack() {
+  std::lock_guard<std::mutex> lock(g_pack_mutex);
+  if (!g_pack_read.load(std::memory_order_relaxed))
+    return;
+  g_pack_ok = false;
+  g_pack.~LangPack();  // every file, name and text of it freed; a new, empty one in its place
+  new (&g_pack) LangPack();
+  g_pack_read.store(false, std::memory_order_release);
 }
 
 std::vector<LangPack> ListLangPacks() {
   std::vector<LangPack> out;
+  // fnxf_xiii (2026-11-11): the folder made when missing (a pack can then be copied in without a computer).
+  mkdir("sdmc:/switch/fnxf_xiii/lang", 0777);
   DIR *dir = opendir("sdmc:/switch/fnxf_xiii/lang");
   if (!dir)
     return out;

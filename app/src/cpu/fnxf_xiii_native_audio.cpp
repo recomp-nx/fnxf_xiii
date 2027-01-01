@@ -3,13 +3,7 @@
 // core in the 2026-10-24 profile (second battle); these two were a fifth of its samples, with the hottest single code
 // line of the thread in the first.
 //
-// Proven on ARM under qemu-aarch64 against the originals compiled with the Switch compiler and flags (the generated
-// code after tools/post_codegen_switch.py, store cards on; the same instructions as the console ELF's, scheduling
-// aside): 300,000 trials each, the whole PPCContext, the guest memory window with its store cards and the FPCR the
-// same after the call, over ordinary and special inputs (denormals, infinities, quiet and signalling NaNs with
-// payloads), 0 to 199 samples (0 to 39 frames of 1 to 8 channels, totals not a whole number of frames), every mode
-// and invalid ones, the output over the input, flush to zero on and off before the call. The harness is in
-// tools/native_audio_test/.
+// Since 2027-01-01 not the same bits any more, but far faster: the header says what they compute and how it was tested.
 //
 // fnxf_xiii_native_audio off: the game's own functions, as before. AArch64 (the Switch) only.
 #include "fnxf_xiii_native_audio.h"
@@ -17,13 +11,14 @@
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/system/xmemory.h>
 
 #include <atomic>
 REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-25): sdk/src/system/xobject.cpp
 
 REXCVAR_DEFINE_BOOL(fnxf_xiii_native_audio, true, "fnxf_xiii",
-                    "The game audio mixer's two filter loops as native code instead of the recompiled ones (the same "
-                    "results)")
+                    "The game audio mixer's two filter loops as native code instead of the recompiled ones (not the "
+                    "same bits: differences far below a sample's last bit)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 #if defined(__aarch64__)
@@ -45,7 +40,7 @@ extern "C" REX_FUNC(sub_829C7260) {
     return;
   }
   LogOnce();
-  fnxf_xiii::native_audio::FilterMono(ctx, base);
+  fnxf_xiii::native_audio::FilterMono(ctx, base, [base](uint32_t ea, uint32_t bytes) { rex::memory::MarkStoreCardsAt(base, ea, bytes); });
 }
 
 extern "C" REX_FUNC(sub_829C7178) {
@@ -54,7 +49,7 @@ extern "C" REX_FUNC(sub_829C7178) {
     return;
   }
   LogOnce();
-  fnxf_xiii::native_audio::FilterInterleaved(ctx, base);
+  fnxf_xiii::native_audio::FilterInterleaved(ctx, base, [base](uint32_t ea, uint32_t bytes) { rex::memory::MarkStoreCardsAt(base, ea, bytes); });
 }
 
 #endif  // __aarch64__

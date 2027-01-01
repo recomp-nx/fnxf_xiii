@@ -12,6 +12,7 @@
  * guest objects; the host side is kept per object address, keyed by the same
  * container hash.
  */
+#include <atomic>
 #include <algorithm>
 #include <condition_variable>
 #include <cstring>
@@ -272,6 +273,94 @@ const VertexDeclarationRecord *ShaderFetchDeclarationLocked(ShaderRecord &vs) {
   BuildDeclarationLayout(*declaration);
   vs.fetch_declaration = std::move(declaration);
   return vs.fetch_declaration.get();
+}
+
+// fnxf_xiii (2026-12-31, from fnxf_xiii_lr): see resources.h CaptureNativeDeclaration.
+struct CapturedDeclaration {
+  uint64_t hash = 0;
+  std::vector<GuestVertexElement> elements;
+  mutable bool built = false;
+  mutable std::unique_ptr<VertexDeclarationRecord> record;
+};
+
+namespace {
+std::mutex g_decl_capture_mutex;
+// By content: never freed (a draw in flight may hold one), at most kMaxInterned (then not captured).
+constexpr size_t kMaxInterned = 8192, kInternMemoSlots = 256;
+std::unordered_map<uint64_t, std::unique_ptr<CapturedDeclaration>> g_decl_captured;
+// The same again by the hash's low bits, read without the lock.
+std::atomic<const CapturedDeclaration *> g_decl_memo[kInternMemoSlots];
+}  // namespace
+
+const CapturedDeclaration *CaptureNativeDeclaration(const u8 *device) {
+  if (!device)
+    return nullptr;
+  const u32 va = u32(*reinterpret_cast<const be_u32 *>(device + d3d::kDeviceOffsetVertexDeclaration));
+  const auto *object = va ? GuestPtr<const u8>(va) : nullptr;
+  if (!object)
+    return nullptr;
+  // As render/draw.cpp NativeDeclarationLocked reads the object: the common word's type 5, the element count at +24,
+  // the elements from +52.
+  const u32 common = *reinterpret_cast<const be_u32 *>(object);
+  const u32 count = *reinterpret_cast<const be_u32 *>(object + 24);
+  if ((common & 0xF) != 5 || count == 0 || count > 64)
+    return nullptr;
+  // fnxf_xiii (2026-12-30): the same words at the same address as at a draw before: that one's answer, without the hash (the callers draw one
+  // after the other: the chain's lock, or the renderer held).
+  const size_t bytes = 28 + size_t(count) * sizeof(GuestVertexElement);
+  struct Seen {
+    u32 va = 0, size = 0;
+    const CapturedDeclaration *result = nullptr;
+    u8 words[240];
+  };
+  static Seen g_seen[32];
+  Seen &seen = g_seen[(va >> 4 ^ va >> 9) % 32];
+  if (seen.va == va && seen.size == bytes && std::memcmp(seen.words, object + 24, bytes) == 0)
+    return seen.result;
+  const auto keep = [&](const CapturedDeclaration *result) {
+    if (bytes <= sizeof(seen.words)) {
+      std::memcpy(seen.words, object + 24, bytes);
+      seen.va = va, seen.size = u32(bytes), seen.result = result;
+    }
+    return result;
+  };
+  const uint64_t hash = XXH3_64bits(object + 24, bytes);
+  std::atomic<const CapturedDeclaration *> &memo = g_decl_memo[hash % kInternMemoSlots];  // fnxf_xiii (2026-12-12)
+  // fnxf_xiii (2026-12-16): relaxed (an acquire is an ldar: fnxf_xiii_once.h). The copy it points to is read
+  // through the pointer (an address dependency: ordered after the load on ARMv8), was complete before its release
+  // store, and is never changed or freed.
+  if (const CapturedDeclaration *m = memo.load(std::memory_order_relaxed); m && m->hash == hash)
+    return keep(m);
+  std::lock_guard lock(g_decl_capture_mutex);
+  auto it = g_decl_captured.find(hash);
+  if (it == g_decl_captured.end()) {
+    if (g_decl_captured.size() >= kMaxInterned)
+      return nullptr;
+    auto copy = std::make_unique<CapturedDeclaration>();
+    copy->hash = hash;
+    const auto *elements = reinterpret_cast<const GuestVertexElement *>(object + 52);
+    for (u32 i = 0; i < count && u32(elements[i].Type) != kDeclTypeUnused; ++i)
+      copy->elements.push_back(elements[i]);
+    it = g_decl_captured.emplace(hash, std::move(copy)).first;
+  }
+  const CapturedDeclaration *result = it->second.get();
+  memo.store(result, std::memory_order_release);
+  return keep(result);
+}
+
+const VertexDeclarationRecord *CapturedDeclarationLocked(const CapturedDeclaration *captured, u32 va) {
+  if (!captured)
+    return nullptr;
+  if (!captured->built) {
+    captured->built = true;
+    auto record = std::make_unique<VertexDeclarationRecord>();
+    record->self_va = va;  // the first address it was seen at
+    record->kind = RecordKind::VertexDeclaration;
+    record->elements = captured->elements;
+    BuildDeclarationLayout(*record);
+    captured->record = std::move(record);
+  }
+  return captured->record.get();
 }
 
 // fnxf_xiii (2026-11-08, real-time shadows): the shadow maps' casters are drawn with no vertex declaration set: the

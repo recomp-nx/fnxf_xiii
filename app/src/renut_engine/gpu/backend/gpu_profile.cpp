@@ -15,6 +15,9 @@
 
 #include <fmt/format.h>
 #include <plume_render_interface.h>
+#if defined(__SWITCH__)
+#include <plume_deko3d.h>  // Deko3DQueryReports (fnxf_xiii_renut_diag_samples_passed)
+#endif
 #include <rex/cvar.h>
 
 #include "renut_engine/gpu/backend/backend.h"
@@ -35,6 +38,13 @@ REXCVAR_DEFINE_INT32(fnxf_xiii_renut_diag_gpu_shaders_dump, 0, "Game/Diagnostics
                      "and vertex shaders to fnxf_xiii_gpu_shaders/ next to the NRO (each once). 0 = none")
     .range(0, 200);
 
+// fnxf_xiii (2026-11-18): overdraw. With the profile, the GPU's samples-passed counter is read at every mark too, so
+// each line of the report has the samples that passed the depth and stencil tests in its draws (a 1280x720 x2
+// target has 1.84 M samples: a pass whose lines add up to 5.5 M shaded every sample three times).
+REXCVAR_DEFINE_BOOL(fnxf_xiii_renut_diag_samples_passed, false, "Game/Diagnostics",
+                    "With renut_gpu_profile: the samples that passed the depth test per line of the report (overdraw). "
+                    "A measurement");
+
 namespace renut::gpu::gpu_profile {
 
 bool g_recording_timed = false;
@@ -50,6 +60,8 @@ constexpr uint32_t kOther = 1;      // a list's start, before any kind is marked
 
 struct Slot {
   std::unique_ptr<plume::RenderQueryPool> pool;
+  std::unique_ptr<plume::RenderQueryPool> samples_pool;  // fnxf_xiii_renut_diag_samples_passed
+  const volatile uint64_t *samples = nullptr;            // its reports (16 bytes each: value, timestamp)
   bool open = false;    // the slot's frame has begun recording
   bool active = false;  // ... and is profiled
   uint32_t count = 0;
@@ -68,6 +80,8 @@ std::unordered_map<std::string, uint32_t> g_ids = {{"(list end)", kEndOfList}, {
 
 // Since the last report: GPU nanoseconds per kind, and frames.
 std::vector<uint64_t> g_totals;
+std::vector<uint64_t> g_samples;  // fnxf_xiii (2026-11-18): samples passed per kind
+std::vector<uint64_t> g_order, g_order_spans;  // fnxf_xiii (2026-11-19): sum of mark indices and spans per kind
 std::vector<uint64_t> g_draws;  // fnxf_xiii (package 28b): draws per kind (CountDraw)
 // fnxf_xiii (2026-10-23): what each per-shader label stands for (SetLabelShaders); has = it is one.
 struct LabelShaders {
@@ -82,6 +96,8 @@ std::chrono::steady_clock::time_point g_last_report = std::chrono::steady_clock:
 
 void Write(VideoState &s, Slot &slot, uint32_t label) {
   s.command_list->writeTimestamp(slot.pool.get(), slot.count);
+  if (slot.samples)
+    s.command_list->writeSamplesPassed(slot.samples_pool.get(), slot.count);
   slot.labels[slot.count] = label;
   slot.lists[slot.count] = slot.list;
   slot.span_amounts[slot.count] = 0;
@@ -212,13 +228,21 @@ void Report(double interval) {
     lines += fmt::format("\n  {:7.3f} ms  {}", double(kinds[i].first) / per_frame, g_names[k]);
     if (draws)
       lines += fmt::format("  ({:.1f} draws a frame)", double(draws) / double(g_frames));
+    if (k < g_samples.size() && g_samples[k])
+      lines += fmt::format("  [{:.3f} M samples passed]", double(g_samples[k]) / double(g_frames) / 1e6);
+    if (k < g_order.size() && g_order_spans[k] && REXCVAR_GET(fnxf_xiii_renut_diag_samples_passed))
+      lines += fmt::format("  [mark {:.0f}, {:.1f} spans a frame]", double(g_order[k]) / double(g_order_spans[k]),
+                           double(g_order_spans[k]) / double(g_frames));
   }
+  std::fill(g_order.begin(), g_order.end(), 0);
+  std::fill(g_order_spans.begin(), g_order_spans.end(), 0);
   RGPU_INFO("GPU profile: {:.3f} ms per frame over {} frames{}", double(total) / per_frame,
             g_frames, lines);
   if (REXCVAR_GET(fnxf_xiii_renut_diag_gpu_shaders))
     ShaderReport(total, per_frame);
   std::fill(g_totals.begin(), g_totals.end(), 0);
   std::fill(g_draws.begin(), g_draws.end(), 0);
+  std::fill(g_samples.begin(), g_samples.end(), 0);
   g_frames = 0;
 }
 
@@ -359,6 +383,12 @@ void BeginList(VideoState &s) {
       slot.pool = s.device->createQueryPool(kMaxMarks);
       slot.active = slot.pool != nullptr;
     }
+#if defined(__SWITCH__)
+    if (slot.active && !slot.samples && REXCVAR_GET(fnxf_xiii_renut_diag_samples_passed)) {
+      slot.samples_pool = s.device->createQueryPool(kMaxMarks);
+      slot.samples = slot.samples_pool ? plume::Deko3DQueryReports(slot.samples_pool.get()) : nullptr;
+    }
+#endif
     // Vulkan queries are reset before they are written again.
     if (slot.active)
       s.command_list->resetQueryPool(slot.pool.get(), 0, kMaxMarks);
@@ -395,6 +425,8 @@ void Collect(VideoState &s, uint32_t index) {
   const uint64_t *ns = slot.pool->getResults();
   if (g_totals.size() < g_names.size())
     g_totals.resize(g_names.size());
+  if (g_samples.size() < g_names.size())
+    g_samples.resize(g_names.size());
   // fnxf_xiii (2026-10-27): this frame's own sums too, for the slow frame report.
   static std::vector<uint64_t> frame;
   frame.assign(g_names.size(), 0);
@@ -403,6 +435,18 @@ void Collect(VideoState &s, uint32_t index) {
     if (slot.labels[i] == kEndOfList || slot.lists[i] != slot.lists[i + 1] || ns[i + 1] <= ns[i])
       continue;
     g_totals[slot.labels[i]] += ns[i + 1] - ns[i];
+    // fnxf_xiii (2026-11-19): where in the frame's marks the kind's spans are (the mean index: the draw order)
+    if (g_order.size() < g_names.size()) {
+      g_order.resize(g_names.size(), 0);
+      g_order_spans.resize(g_names.size(), 0);
+    }
+    g_order[slot.labels[i]] += i;
+    ++g_order_spans[slot.labels[i]];
+    if (slot.samples) {
+      const uint64_t a = slot.samples[i * 2], b = slot.samples[(i + 1) * 2];
+      if (b > a)
+        g_samples[slot.labels[i]] += b - a;
+    }
     frame[slot.labels[i]] += ns[i + 1] - ns[i];
     frame_total += ns[i + 1] - ns[i];
   }

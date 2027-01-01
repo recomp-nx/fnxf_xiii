@@ -4152,6 +4152,9 @@ glsl_to_tgsi_visitor::visit(ir_call *ir)
    case ir_intrinsic_read_first_invocation:
       visit_generic_intrinsic(ir, TGSI_OPCODE_READ_FIRST);
       return;
+   case ir_intrinsic_dk_h2op: /* fnxf_xiii (2026-12-11): ultimate base uam patch 15 (packed half precision) */
+      visit_generic_intrinsic(ir, TGSI_OPCODE_H2OP);
+      return;
    case ir_intrinsic_read_invocation:
       visit_generic_intrinsic(ir, TGSI_OPCODE_READ_INVOC);
       return;

@@ -1,5 +1,6 @@
 // fnxf_xiii (2026-10-17): see fnxf_xiii_renut_tuning.h.
 #include "renut_engine/gpu/backend/render_thread.h"
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/gpu/backend/video.h"
 #include <rex/frame_latency.h>
 #include "renut_engine/display_sync.h"
@@ -34,7 +35,14 @@
 #endif
 
 #include <rex/cvar.h>
+#include "renut_engine/gpu/log.h"
 REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-24): sdk/src/system/xobject.cpp
+// fnxf_xiii (2026-12-28): one flag each (gpu/log.h)
+REXCVAR_DEFINE_BOOL(log_renut_gpu, false, "Logging", "The [renut_gpu] info lines of the log (warnings and errors are always there)");
+REXCVAR_DEFINE_BOOL(log_flash, false, "Logging", "The [flash] lines: textures whose memory held something else");
+REXCVAR_DEFINE_BOOL(log_saltynx, false, "Logging", "The [saltynx] depth sizes lines: what the shown resolution was taken from");
+REXCVAR_DEFINE_BOOL(log_deko3d, false, "Logging", "The [deko3d] lines: the back end's messages (deko3d.log has them always)");
+REXCVAR_DEFINE_BOOL(log_drs, false, "Logging", "The [drs] lines: frames a second and dynamic resolution, every 10 s and at each change");
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>  // fnxf_xiii (2026-11-11): the guest threads' call chains on request
@@ -64,6 +72,13 @@ REXCVAR_DECLARE(bool, fnxf_xiii_gpu_robustness_off);
 REXCVAR_DECLARE(bool, fnxf_xiii_gpu_bool_spec);  // the same key for Renut's pipelines (package 27)
 REXCVAR_DECLARE(bool, fnxf_xiii_gpu_blend_skip);  // likewise
 REXCVAR_DECLARE(bool, fnxf_xiii_gpu_tess_grid);   // likewise
+
+// fnxf_xiii (2026-12-28, from FNXF XIII-2 of 2026-11-18): sdk/src/ui/switch_perf.cpp reads "fnxf_xiii_async_present" by name.
+// There: 14.2-16.4 -> 17.7-19.1 fps.
+REXCVAR_DEFINE_BOOL(fnxf_xiii_async_present, true, "Game/Enhancements",
+                    "The window's two binder calls of a present (queue the image, dequeue the next one: about 2.7 ms a "
+                    "frame) are made by a helper thread, so the renderer's thread records the next frame instead of "
+                    "waiting for the compositor's answers. The same calls in the same order");
 
 // fnxf_xiii (2026-10-17, package 30): fnxf_xiii_gpu_blend_skip under Renut's renderer, off. With it on, matched frames of
 // the intro cutscene on the PC (Vulkan) blurred what the depth of field keeps sharp (Kazooie, the radio) where the
@@ -928,13 +943,13 @@ void StatsGameFrame() {
     uint64_t d[6];
     for (int i = 0; i < 6; ++i)
       d[i] = g_header_differ[i].exchange(0, std::memory_order_relaxed);
-    REXLOG_INFO("[flash] header vs device (same data): {} binds with other fields; by dword: 0 (signs, pitch, tiling) "
+    if (FNXF_LOG_ON(log_flash)) REXLOG_INFO("[flash] header vs device (same data): {} binds with other fields; by dword: 0 (signs, pitch, tiling) "
                 "{}, 3 (swizzle, number format, exponent) {}, 4 (mip levels) {}, 5 (mips) {}, 1/2 {}", binds, d[0], d[3],
                 d[4], d[5], d[1] + d[2]);
   }
   if (const uint64_t binds = g_device_swizzle[0].exchange(0, std::memory_order_relaxed)) {
     const uint64_t frames = g_device_swizzle[1].exchange(0, std::memory_order_relaxed);
-    REXLOG_INFO("[flash] device swizzle: {} binds in {} frames whose texture header's swizzle differed from the "
+    if (FNXF_LOG_ON(log_flash)) REXLOG_INFO("[flash] device swizzle: {} binds in {} frames whose texture header's swizzle differed from the "
                 "device's; sampled through the {}'s (fnxf_xiii_renut_device_swizzle)", binds, frames,
                 DeviceSwizzleOn() ? "device" : "header");
   }
@@ -1431,22 +1446,10 @@ static bool FrameDumpComboPressed() {
 
 // fnxf_xiii (2026-11-11): every thread's stack on request, into log/rex_stall.log (RexStallDumpNote: the stall
 // watchdog's dump, which fires only when frames stop): for a game stuck while it still draws (a battle's results that
-// never come). The file stall_dump_now next to the executable (written over sys-botbase; removed), or L + R + ZL + ZR
-// pressed together on any controller. Looked for once a second, always (one stat a second).
+// never come): L + R + ZL + ZR pressed together on any controller.
 extern "C" void RexStallDumpNote(const char *note);
 static void StallDumpOnRequest() {
-  static auto last_look = std::chrono::steady_clock::time_point{};
-  const auto now = std::chrono::steady_clock::now();
   bool go = false;
-  if (now - last_look >= std::chrono::seconds(1)) {
-    last_look = now;
-    std::error_code ec;
-    const std::filesystem::path trigger = NextToExecutable("stall_dump_now");
-    if (std::filesystem::exists(trigger, ec)) {
-      std::filesystem::remove(trigger, ec);
-      go = true;
-    }
-  }
 #if REX_PLATFORM_SWITCH
   static PadState pad;
   static bool ready = false;
@@ -1460,7 +1463,7 @@ static void StallDumpOnRequest() {
     go = true;
 #endif
   if (go) {
-    REXLOG_INFO("[stall] thread dump on request (stall_dump_now / L + R + ZL + ZR): log/rex_stall.log");
+    REXLOG_INFO("[stall] thread dump on request (L + R + ZL + ZR): log/rex_stall.log");
     RexStallDumpNote("on request");
     // Each guest thread's guest call chain: its r1 (current while it waits in a kernel call: the import reads its
     // arguments from the context), then the back chain ([sp]) and each frame's saved lr ([back - 8]).
@@ -1667,7 +1670,8 @@ void CountSharedConstants(bool reused) {
 
 bool UploadCached() {
 #if REX_PLATFORM_SWITCH
-  static const bool on = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(fnxf_xiii_renut_upload_cached));
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(fnxf_xiii_renut_upload_cached))); });
   return on;
 #else
   return false;

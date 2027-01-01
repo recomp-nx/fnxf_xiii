@@ -101,28 +101,54 @@ ShaderStore &ShaderStore::Get() {
 }
 
 bool ShaderStore::Open(const std::string &path) {
-  static std::once_flag once;
-  static bool ok = false;
-  std::call_once(once, [&] {
-    path_ = path;
-    const std::string base = path.size() > 4 && path.compare(path.size() - 4, 4, ".bin") == 0
-                                 ? path.substr(0, path.size() - 4)
-                                 : path;
-    idx_path_ = base + ".idx";
-    dat_path_ = base + ".dat";
-    index_.Reserve(32768);  // The game has 18,791 shaders: the array is not regrown under the index's lock
-    const std::string_view header = GlslHeader();
-    cdict_ = ZSTD_createCDict(header.data(), header.size(), kZstdLevel);
-    ddict_ = ZSTD_createDDict(header.data(), header.size());
-    ok = cdict_ && ddict_ && (Load() || (Start() && (MigrateV1(), true)));
-  });
-  return ok;
+  // fnxf_xiii (2026-12-02): once until Close (open_tried_; a function's std::once_flag before, for good).
+  std::lock_guard<NxMutex> open_lock(open_mutex_);
+  if (open_tried_)
+    return open_ok_;
+  open_tried_ = true;
+  path_ = path;
+  const std::string base = path.size() > 4 && path.compare(path.size() - 4, 4, ".bin") == 0
+                               ? path.substr(0, path.size() - 4)
+                               : path;
+  idx_path_ = base + ".idx";
+  dat_path_ = base + ".dat";
+  index_.Reserve(32768);  // The game has 18,791 shaders: the array is not regrown under the index's lock
+  const std::string_view header = GlslHeader();
+  cdict_ = ZSTD_createCDict(header.data(), header.size(), kZstdLevel);
+  ddict_ = ZSTD_createDDict(header.data(), header.size());
+  open_ok_ = cdict_ && ddict_ && (Load() || (Start() && (MigrateV1(), true)));
+  return open_ok_;
+}
+
+// fnxf_xiii (2026-12-02): shader_store.h. Every member's destructor frees what it holds (the files close), and a new
+// store takes the place: nothing of the old one is left to forget.
+void ShaderStore::Close() {
+  Sync();
+  ZSTD_freeCDict(cdict_);
+  ZSTD_freeDDict(ddict_);
+  cdict_ = nullptr;
+  ddict_ = nullptr;
+  this->~ShaderStore();
+  new (this) ShaderStore();
+}
+
+namespace {
+// fnxf_xiii (2026-12-02): made at the thread's first use (as before), freed by ReleaseThreadBuffers.
+thread_local ZSTD_CCtx *t_cctx = nullptr;
+thread_local ZSTD_DCtx *t_dctx = nullptr;
+}  // namespace
+
+void ShaderStore::ReleaseThreadBuffers() {
+  ZSTD_freeCCtx(t_cctx);
+  ZSTD_freeDCtx(t_dctx);
+  t_cctx = nullptr;
+  t_dctx = nullptr;
 }
 
 bool ShaderStore::Start() {
   idx_.Close();
   dat_.Close();
-  shaders_.clear();
+  shaders_.reset();
   index_.Clear();
   failed_.Clear();
   scanned_.clear();
@@ -283,8 +309,8 @@ bool ShaderStore::ParseRecords(const uint8_t *data, size_t size, bool v1, int64_
     Pending &pe = pending[i];
     pe.s.entry.vertexInputOffset = uint32_t(pe.input_at);
     pe.s.entry.literalOffset = uint32_t(pe.literal_at);
-    shaders_.push_back(pe.s);
-    items.push_back({pe.s.entry.hash, &shaders_.back()});
+    Shaders().push_back(pe.s);
+    items.push_back({pe.s.entry.hash, &Shaders().back()});
   }
   index_.Assign(std::move(items));
   if (!v1)
@@ -455,7 +481,9 @@ const StoredShader *ShaderStore::Find(uint64_t hash) const {
 const StoredShader *ShaderStore::Add(const TranslatedShader &t) {
   if (const StoredShader *have = Find(t.hash))
     return have;
-  thread_local ZSTD_CCtx *cctx = ZSTD_createCCtx();
+  if (!t_cctx)
+    t_cctx = ZSTD_createCCtx();
+  ZSTD_CCtx *cctx = t_cctx;
   std::vector<uint8_t> z(ZSTD_compressBound(t.glsl.size()));
   const size_t zn = ZSTD_compress_usingCDict(cctx, z.data(), z.size(), t.glsl.data(), t.glsl.size(), cdict_);
   if (ZSTD_isError(zn))
@@ -523,9 +551,9 @@ const StoredShader *ShaderStore::Index(StoredShader &&s, const ShaderVertexInput
   s.entry.literalOffset = uint32_t(literals_.size());
   inputs_.insert(inputs_.end(), inputs, inputs + ni);
   literals_.insert(literals_.end(), literals, literals + nl);
-  shaders_.push_back(std::move(s));
-  index_.Set(shaders_.back().entry.hash, &shaders_.back());
-  return &shaders_.back();
+  Shaders().push_back(std::move(s));
+  index_.Set(Shaders().back().entry.hash, &Shaders().back());
+  return &Shaders().back();
 }
 
 void ShaderStore::AddFailure(uint64_t hash) {
@@ -601,7 +629,9 @@ bool ShaderStore::ReadGlsl(const StoredShader &s, std::string &glsl) {
     if (!dat_.Read(int64_t(s.zOffset), z.data(), z.size()))
       return false;
   }
-  thread_local ZSTD_DCtx *dctx = ZSTD_createDCtx();
+  if (!t_dctx)
+    t_dctx = ZSTD_createDCtx();
+  ZSTD_DCtx *dctx = t_dctx;
   glsl.resize(s.glslSize);
   const size_t n = ZSTD_decompress_usingDDict(dctx, glsl.data(), glsl.size(), z.data(), z.size(), ddict_);
   return !ZSTD_isError(n) && n == s.glslSize;
@@ -609,13 +639,15 @@ bool ShaderStore::ReadGlsl(const StoredShader &s, std::string &glsl) {
 
 void ShaderStore::ForEach(const std::function<void(const StoredShader &)> &fn) const {
   std::shared_lock<NxSharedMutex> lock(mutex_);
-  for (const StoredShader &s : shaders_)
+  if (!shaders_)
+    return;
+  for (const StoredShader &s : *shaders_)
     fn(s);
 }
 
 size_t ShaderStore::Count() const {
   std::shared_lock<NxSharedMutex> lock(mutex_);
-  return shaders_.size();
+  return shaders_ ? shaders_->size() : 0;
 }
 
 size_t ShaderStore::LoadGlslIntoMemory() {

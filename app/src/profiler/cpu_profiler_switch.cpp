@@ -105,6 +105,8 @@ namespace
     std::atomic<uint32_t> g_frameThread{ 0 };
     // Round 14: the thread registered as "main" (the game's main thread); only its frames are timed.
     std::atomic<uint32_t> g_mainThread{ 0 };
+    // fnxf_xiii (2026-12-27): whose call chains are taken (fnxf_xiii_profile_inclusive): the split's drawing thread's, else main's.
+    std::atomic<uint32_t> g_chainThread{ 0 };
     uint64_t g_frameWorkStart = 0;
     std::atomic<uint32_t> g_frames{ 0 };
     SlowFrameRecord g_slowFrameRecords[SLOW_FRAME_RECORDS];
@@ -653,7 +655,7 @@ namespace
                 // system call), read while it is paused.
                 uint32_t inclCount = 0;
                 const bool inclusive = R_SUCCEEDED(result) && ran && g_inclusiveOn.load(std::memory_order_relaxed) &&
-                                       thread.handle == g_mainThread.load(std::memory_order_relaxed) &&
+                                       thread.handle == (g_chainThread.load(std::memory_order_relaxed) ? g_chainThread : g_mainThread).load(std::memory_order_relaxed) &&
                                        !InSystemCall(context.pc.x);
                 if (inclusive)
                     inclCount = DeepCallers(context, inclCallers, inclCopy);
@@ -879,6 +881,8 @@ void os::switch_cpu_profiler::RegisterThread(uint32_t handle, const char* name)
         snprintf(thread.name, sizeof(thread.name), "%s", name);
         if (strcmp(name, "main") == 0)
             g_mainThread.store(handle, std::memory_order_relaxed);
+        if (strncmp(name, "fnxf_xiii drawing", 14) == 0)
+            g_chainThread.store(handle, std::memory_order_relaxed);
         thread.usageTicks = ThreadTicks(handle);
         thread.sampleTicks = thread.usageTicks;
         thread.active = true;

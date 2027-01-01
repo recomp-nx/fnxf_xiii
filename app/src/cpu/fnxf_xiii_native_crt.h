@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include <rex/ppc/split.h>       // fnxf_xiii (2026-12-28): the D3D device's marks
 #include <rex/system/xmemory.h>  // fnxf_xiii (2026-10-24): the store cards
 
 namespace fnxf_xiii::native_crt {
@@ -19,7 +20,10 @@ inline uint32_t G(uint8_t *base, const void *p) {
 inline int32_t Sign(int r) { return (r > 0) - (r < 0); }
 // fnxf_xiii (2026-10-24): a host write of guest memory marks its pages' store cards (rex/system/xmemory.h), as the
 // game's own stores do (tools/store_cards.py): the cards are the guest window's first MB, at base.
-inline void Wrote(uint8_t *base, uint32_t d, uint32_t n) { rex::memory::MarkStoreCardsAt(base, d, n); }
+inline void Wrote(uint8_t *base, uint32_t d, uint32_t n) {
+  rex::memory::MarkStoreCardsAt(base, d, n);
+  rex::split::MarkDevice(d, n);
+}
 // fnxf_xiii (2026-11-16, fnxf_xiii_diag_load_watch): the observer's kind letter from the Call function's name.
 constexpr char Kind(const char *call) {
   return call[4] == 'M' && call[5] == 'e' && call[6] == 'm' && call[7] == 'c' ? 'c'
@@ -29,11 +33,13 @@ constexpr char Kind(const char *call) {
 // memcpy and its kin: memmove (an overlap gives what memmove gives; the game's copies agree with it where they do not
 // overlap, which is what the C standard defines).
 inline uint32_t Memmove(uint8_t *base, uint32_t d, uint32_t s, uint32_t n) {
+  rex::split::BeforeDevice(d);
   std::memmove(P(base, d), P(base, s), n);
   Wrote(base, d, n);
   return d;
 }
 inline uint32_t Memset(uint8_t *base, uint32_t d, uint32_t c, uint32_t n) {
+  rex::split::BeforeDevice(d);
   std::memset(P(base, d), int(c & 0xFF), n);
   Wrote(base, d, n);
   return d;
@@ -48,6 +54,7 @@ inline int32_t MemcmpSign(uint8_t *base, uint32_t a, uint32_t b, uint32_t n) {
 inline uint32_t Strlen(uint8_t *base, uint32_t s) { return uint32_t(std::strlen(reinterpret_cast<char *>(P(base, s)))); }
 inline uint32_t Strcpy(uint8_t *base, uint32_t d, uint32_t s) {
   const size_t n = std::strlen(reinterpret_cast<char *>(P(base, s))) + 1;
+  rex::split::BeforeDevice(d);
   std::memmove(P(base, d), P(base, s), n);
   Wrote(base, d, uint32_t(n));
   return d;
@@ -105,11 +112,13 @@ template <class Ctx> bool CallMemcpy(Ctx &ctx, uint8_t *base) {
   return true;
 }
 template <class Ctx> bool CallMemmove(Ctx &ctx, uint8_t *base) {
+  rex::split::BeforeDevice(ctx.r3.u32);
   std::memmove(P(base, ctx.r3.u32), P(base, ctx.r4.u32), ctx.r5.u32);
   Wrote(base, ctx.r3.u32, ctx.r5.u32);
   return true;
 }
 template <class Ctx> bool CallMemset(Ctx &ctx, uint8_t *base) {
+  rex::split::BeforeDevice(ctx.r3.u32);
   std::memset(P(base, ctx.r3.u32), int(ctx.r4.u32 & 0xFF), ctx.r5.u32);
   Wrote(base, ctx.r3.u32, ctx.r5.u32);
   return true;

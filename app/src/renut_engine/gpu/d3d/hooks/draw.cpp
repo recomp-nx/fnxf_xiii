@@ -14,6 +14,7 @@
  * instead. Neither takes State().mutex here.
  */
 #include <algorithm>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -35,6 +36,8 @@
 
 #include "renut_engine/gpu/guest/command_buffers.h"
 #include "renut_engine/gpu/d3d/d3d.h"
+#include <rex/system/thread_state.h>
+#include <rex/system/xmemory.h>
 #include "renut_engine/gpu/d3d/d3d_native.h"
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/guest/guest_memory.h"
@@ -88,7 +91,8 @@ u32 g_glare_param = 0;
 
 REX_EXTERN(__imp__sub_82842F50);
 extern "C" REX_FUNC(sub_82842F50) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 lr = uint32_t(ctx.lr);
   if (on && t_in_30e8 && lr >= 0x828430E8u && lr < 0x82843310u) {  // fnxf_xiii (2026-11-16): for [glaretime]
     t_30e8.mode = int(ctx.r5.s8);
@@ -158,7 +162,8 @@ namespace {
 thread_local int t_b9d0_drew = -1;  // -1: not inside sub_8283B9D0
 }
 extern "C" REX_FUNC(sub_8283B9D0) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_8283B9D0(ctx, base);
     return;
@@ -283,7 +288,8 @@ thread_local u32 t_fx_item = 0;
 
 REX_EXTERN(__imp__sub_828430E8);
 extern "C" REX_FUNC(sub_828430E8) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_828430E8(ctx, base);
     return;
@@ -318,7 +324,8 @@ REX_EXTERN(__imp__sub_82845AD8);
 extern "C" REX_FUNC(sub_82845AD8) {
   const u32 item = ctx.r7.u32 - 64;
   __imp__sub_82845AD8(ctx, base);
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on)
     return;
   t_fx_item = item;
@@ -467,7 +474,8 @@ extern "C" REX_FUNC(sub_82785180) {
 }
 
 void GlareModelsPresent() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on)
     return;
   static const auto t0 = std::chrono::steady_clock::now();
@@ -492,7 +500,8 @@ void GlareModelsPresent() {
 
 REX_EXTERN(__imp__sub_8278C470);
 extern "C" REX_FUNC(sub_8278C470) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_8278C470(ctx, base);
     return;
@@ -563,7 +572,8 @@ extern "C" REX_FUNC(sub_8278CC90) {
 
 REX_EXTERN(__imp__sub_8284CD68);
 extern "C" REX_FUNC(sub_8284CD68) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on) {
     __imp__sub_8284CD68(ctx, base);
     return;
@@ -624,7 +634,8 @@ extern "C" REX_FUNC(sub_8284CD68) {
 
 REX_EXTERN(__imp__sub_82843470);
 extern "C" REX_FUNC(sub_82843470) {
-  static const bool cull_all = REXCVAR_GET(fnxf_xiii_diag_glare_cull_all);
+  static std::atomic<int8_t> cull_all_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool cull_all = rex::OnceFlag(cull_all_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare_cull_all)); });
   if (cull_all && uint32_t(ctx.lr) == 0x8284D0B0u) {
     ctx.r3.u64 = 0;
     return;
@@ -683,7 +694,8 @@ extern "C" REX_FUNC(sub_82843470) {
 // for [glarecam].
 REX_EXTERN(__imp__sub_8278C398);
 extern "C" REX_FUNC(sub_8278C398) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (on && uint32_t(ctx.lr) == 0x8284625Cu) {
     std::lock_guard lock(g_glaredraw_mutex);
     ++g_glaredraw[ctx.r3.u32];
@@ -693,7 +705,8 @@ extern "C" REX_FUNC(sub_8278C398) {
 
 REX_EXTERN(__imp__sub_82844ED8);
 extern "C" REX_FUNC(sub_82844ED8) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 sp = ctx.r1.u32, effect = ctx.r3.u32;
   __imp__sub_82844ED8(ctx, base);
   if (!on)
@@ -724,7 +737,8 @@ extern "C" REX_FUNC(sub_82847160) {
 
 REX_EXTERN(__imp__sub_8284C728);
 extern "C" REX_FUNC(sub_8284C728) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 lr = uint32_t(ctx.lr), sp = ctx.r1.u32, obj = ctx.r31.u32;
   __imp__sub_8284C728(ctx, base);
   if (!on || lr < 0x8284CE50u || lr > 0x8284CE70u)
@@ -741,7 +755,8 @@ extern "C" REX_FUNC(sub_8284C728) {
 
 REX_EXTERN(__imp__sub_82829AB0);
 extern "C" REX_FUNC(sub_82829AB0) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   const u32 lr = uint32_t(ctx.lr), obj = ctx.r31.u32;
   __imp__sub_82829AB0(ctx, base);
   if (!on || lr < 0x8284CD68u || lr > 0x8284D600u)
@@ -757,7 +772,8 @@ extern "C" REX_FUNC(sub_82829AB0) {
 namespace {
 
 void GlareCallersNote(u32 device, u32 primitive, u32 count) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_diag_glare);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_glare)); });
   if (!on)
     return;
   const auto *slot = GuestPtr<const be_u32>(device + d3d::kDeviceOffsetTextures);
@@ -1106,6 +1122,10 @@ void D3DDevice_ClearF_hook(u32 device, u32 flags, u32 rect_va, u32 color_va, dou
   if (color_va)
     ReadVector4(color_va, color);
   Clear(device, flags, has_rect ? &rect : nullptr, color, float(z), stencil, false);
+  // fnxf_xiii (2026-12-30, from mf2_nx): the original only writes packets nobody runs and marks for more of them (looked at on the console: of the device
+  // the write pointer, the marks 10 to 27 the next draw clears and two counters of its own change, 4,000 calls).
+  if (!IsRecordingCommandBuffer(device))
+    return;
   // fnxf_xiii: the game's ClearF for the device work (its packets go to the ring sink).
   rex::ppc::GuestToHostFunction<void>(__imp__sub_826DFA20, device, flags, rect_va, color_va, z, 0u, stencil);
 }
@@ -1151,6 +1171,21 @@ void D3DDevice_Resolve_hook(u32 device, u32 flags, u32 rect_va, u32 dest_texture
   }
   Resolve(device, flags, has_rect ? &rect : nullptr, dest_texture, dest_x, dest_y, dest_level,
           dest_slice, color_va, float(clear_z), clear_stencil, parameters);
+  // fnxf_xiii (2026-12-30, from mf2_nx): of the original's work only this is anyone's: the destination gets the number of the fence to come (the game's Lock
+  // of it waits for that). The rest are packets nobody runs (looked at on the console: 160,000 resolves, both words this number every time).
+  if (!IsRecordingCommandBuffer(device)) {
+    if (const u32 tag = u32(*GuestPtr<const be_u32>(device + d3d::kDeviceOffsetFenceTag)))
+      if (auto *header = GuestPtr<be_u32>(dest_texture)) {
+        header[2] = tag;  // Fence
+        header[3] = tag;  // ReadFence
+        rex::memory::MarkStoreCards(dest_texture + 8, 8);
+#if defined(REX_SPLIT)
+        if (auto *const state = rex::runtime::ThreadState::Get(); state && state->window)  // the drawing thread: into its copy too (rex/ppc/split.h)
+          std::memcpy(state->window + dest_texture + 8, header + 2, 8);
+#endif
+        return;
+      }
+  }
   // fnxf_xiii: the game's Resolve for the device work.
   rex::ppc::GuestToHostFunction<void>(__imp__sub_826DD968, device, flags, rect_va, dest_texture, point_va,
                                       dest_level, dest_slice, color_va, clear_z, 0u, clear_stencil, parameters);
@@ -1184,6 +1219,7 @@ void D3DDevice_BeginTiling_hook(u32 device, u32 flags, u32 count, u32 rects_va, 
     }
     render_thread::Queue([tiles, width, height] {
       const ::renut::gpu::rtw::Scope rtw_misc(::renut::gpu::rtw::kMiscItems);  // fnxf_xiii (2026-11-05, [rtwork])
+      SceneBeginsLocked();
       SetTilingExtentLocked(width, height);
       SetTilesLocked(tiles.data(), u32(tiles.size()));
     });

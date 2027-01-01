@@ -37,6 +37,22 @@ constexpr float kPack2101010_Min2 = std::bit_cast<float>(0x40400000u);
 constexpr float kPack2101010_Max2 = std::bit_cast<float>(0x40400003u);
 
 namespace rex::ppc {
+// fnxf_xiii (2026-12-23, from TW2's 2026-11-12, as FNXF XIII-2 and XIII-LR have it; switch_flush_mode_fixed,
+// sdk/src/system/xthread.cpp): the host's flush-to-zero mode is left as each guest thread starts (off: IEEE, the 360
+// FPU's) instead of being switched on for VMX code and off for FPU code. Every switch is an FPCR write (~44 ns on the
+// console), and the generated code has 37,127 places for one. The only difference: a VMX result or input below 2^-126 is
+// kept (denormal) instead of flushed to zero. Set once, before any guest thread runs.
+extern bool g_flush_mode_fixed;
+// fnxf_xiii (2026-12-23, from FNXF XIII-LR and XIII-2's C-4): on the Switch the mode is fixed at build time
+// (REX_FLUSH_MODE_FIXED_CONST): the four checks below are empty instead of a load of the cached word, a test and a
+// branch each (37,127 of them in the generated code). switch_flush_mode_fixed = false is then ignored (xthread.cpp
+// says so). REX_FLUSH_MODE_SWITCHABLE (compile time) brings the checks back.
+#if defined(__SWITCH__) && !defined(REX_FLUSH_MODE_SWITCHABLE)
+#define REX_FLUSH_MODE_FIXED_CONST 1
+#endif
+}  // namespace rex::ppc
+
+namespace rex::ppc {
 
 //=============================================================================
 // General Purpose Register
@@ -290,6 +306,11 @@ struct FPSCRRegister {
   }
 
   inline void enableFlushModeUnconditional() noexcept {
+#if defined(REX_FLUSH_MODE_FIXED_CONST)
+    return;
+#endif
+    if (g_flush_mode_fixed) [[likely]]
+      return;  // fnxf_xiii (2026-12-23): switch_flush_mode_fixed
     REX_SYS_CENSUS_SITE(rex::syscount::kCensusFlushWrite);
     if ((csr & FlushMask) == FlushMask) REX_SYS_CENSUS(rex::syscount::kCensusFlushSame, 1);
     csr = (csr | FlushMask) & ~RoundMaskVal;
@@ -297,6 +318,11 @@ struct FPSCRRegister {
   }
 
   inline void disableFlushModeUnconditional() noexcept {
+#if defined(REX_FLUSH_MODE_FIXED_CONST)
+    return;
+#endif
+    if (g_flush_mode_fixed) [[likely]]
+      return;  // fnxf_xiii (2026-12-23): switch_flush_mode_fixed
     REX_SYS_CENSUS_SITE(rex::syscount::kCensusFlushWrite);
     if ((csr & FlushMask) == 0) REX_SYS_CENSUS(rex::syscount::kCensusFlushSame, 1);
     csr = (csr & ~(FlushMask | RoundMaskVal)) | guest_round;
@@ -304,7 +330,10 @@ struct FPSCRRegister {
   }
 
   inline void enableFlushMode() noexcept {
-    if ((csr & FlushMask) != FlushMask) [[unlikely]] {
+#if defined(REX_FLUSH_MODE_FIXED_CONST)
+    return;
+#endif
+    if ((csr & FlushMask) != FlushMask && !g_flush_mode_fixed) [[unlikely]] {
       REX_SYS_CENSUS_SITE(rex::syscount::kCensusFlushWrite);
       csr = (csr | FlushMask) & ~RoundMaskVal;
       setcsr(csr);
@@ -312,7 +341,10 @@ struct FPSCRRegister {
   }
 
   inline void disableFlushMode() noexcept {
-    if ((csr & FlushMask) != 0) [[unlikely]] {
+#if defined(REX_FLUSH_MODE_FIXED_CONST)
+    return;
+#endif
+    if ((csr & FlushMask) != 0 && !g_flush_mode_fixed) [[unlikely]] {
       REX_SYS_CENSUS_SITE(rex::syscount::kCensusFlushWrite);
       csr = (csr & ~(FlushMask | RoundMaskVal)) | guest_round;
       setcsr(csr);

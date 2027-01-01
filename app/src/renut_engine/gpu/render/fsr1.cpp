@@ -6,6 +6,8 @@
 // draws its UI over it: the picture is copied into a texture of ours, and RCAS reads the copy and writes the target
 // (red, green and blue; the target keeps its alpha). Once a frame. Switch only (the GLSL host shaders).
 #include "renut_engine/gpu/render/fsr1.h"
+#include <atomic>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include <cmath>
 #include <memory>
@@ -24,6 +26,14 @@
 REXCVAR_DEFINE_DOUBLE(fnxf_xiii_fsr1_sharpness, 0.0, "Game/Enhancements",
                       "FSR 1's RCAS sharpening (fnxf_xiii_renut_upscale_filter 3): its attenuation in stops, 0 = the "
                       "sharpest and the default here, 2 = little (AMD's default is 0.2)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+// fnxf_xiii (2026-12-31, from fnxf_xiii_lr): EASU (fsr1_easu_ps, present_easu_ps) in packed half precision: the
+// *_easu_h_ps.glsl forms (uam's dk_h2op): the taps and colour sums two at a time in halves, 12 gathers instead of 12
+// gathers and 12 loads. Emulated against the f32 form on a gameplay frame: 68-74 dB, under a level on average.
+REXCVAR_DEFINE_BOOL(fnxf_xiii_fsr1_half, true, "Game/Enhancements",
+                    "FSR 1's EASU in packed half precision (the upscale and the scan-out's); false = "
+                    "the 32-bit form")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 #if defined(PLUME_DEKO3D)
@@ -133,7 +143,8 @@ bool Fsr1RcasRunLocked(HostSurface *surface) {
     return false;
   r.last_frame = frame;
   static const uint32_t kLabel = gpu_profile::Label("FSR1 RCAS");
-  static const float sharpness = float(std::exp2(-REXCVAR_GET(fnxf_xiii_fsr1_sharpness)));
+  static std::atomic<uint64_t> sharpness_once_{0};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const float sharpness = rex::OnceValue<float>(sharpness_once_, [&] { return float(std::exp2(-REXCVAR_GET(fnxf_xiii_fsr1_sharpness))); });
   plume::RenderCommandList *cmd = s.command_list;
   gpu_profile::Mark(s, kLabel);
 

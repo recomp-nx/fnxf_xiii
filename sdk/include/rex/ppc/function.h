@@ -462,7 +462,7 @@ T GuestToHostFunction(const TFunction& func, TArgs&&... argv) {
       return T{};
     }
   }
-  uint8_t* base = ks->memory()->virtual_membase();
+  uint8_t* base = ts->window ? ts->window : ks->memory()->virtual_membase();  // (window: rex/ppc/split.h)
 
   PPCContext newCtx{};
   newCtx.r1 = currentCtx->r1;

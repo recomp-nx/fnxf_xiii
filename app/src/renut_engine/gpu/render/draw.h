@@ -29,6 +29,8 @@ namespace renut::gpu {
 // reading and clearing its cards as the vertex copies' proof does; and the current interval (one per kick).
 bool GuestRangeCardsClean(const u8 *data, size_t bytes, uint64_t proven);
 uint64_t CardsInterval();
+// fnxf_xiii (2027-01-01): the scene of a frame begins. Requires State().mutex.
+void SceneBeginsLocked();
 
 struct DrawCall {
   u32 primitive = 0;  // D3DPRIMITIVETYPE (Xenos primitive type)
@@ -55,6 +57,16 @@ struct DrawCall {
   u32 up_vertex_count = 0;
   const u8 *up_indices = nullptr;
   bool up_indices_32 = false;
+  // fnxf_xiii (2026-12-06): the game's own declaration object set on the device, its elements when the draw was made
+  // (resources.h CaptureNativeDeclaration), or nullptr.
+  const struct CapturedDeclaration *declaration_capture = nullptr;
+  bool native_phase = false;  // fnxf_xiii (2026-12-30): the name was made in the output phase (NativeOutputPhase)
+  uint64_t native_name = 0;  // fnxf_xiii (2026-12-27, native_state.inl): the name of the draw's state (NativeNameOfLocked); 0 none
+  uint64_t native_base = 0;  // the same without its textures
+  const struct DrawMesh *mesh = nullptr;
+  const struct VertexDeclarationRecord *native_declaration = nullptr;  // what its vertices are read by, as DrawStateLocked finds it
+  const u32 *native_strides = nullptr;                          // its strides, null: the streams' own
+  int native_source = 0;                                        // draw.cpp g_decl_source: 1 or 5
 };
 
 // Reads the guest vertex buffers (and vertex fetch buffers) the draws recorded
@@ -84,6 +96,21 @@ struct ReplayConstants {
 // snapshot's.
 bool DrawStateLocked(const u8 *device_state, const DrawCall &call,
                      const ReplayConstants *replay = nullptr);
+
+// fnxf_xiii (2026-12-27, native_state.inl): what an indexed draw's mesh is bound as.
+struct DrawMesh {
+  u32 declaration = 0, index_buffer = 0;
+  u32 stream0_words[2] = {}, stream0_stride = 0, stream0_buffer = 0;  // the fetch constant's words
+};
+// A draw from its state object, made at once on the thread that draws, 'device_state' the D3DDevice as it is. False: there is none it can be
+// made from, nothing was recorded (DrawStateLocked draws it and makes one). Repeat: the state is the native draw's right before it.
+bool NativeStateOn();
+// fnxf_xiii (2026-12-30): the output phase: with dynamic resolution or a 1080p output the interface is drawn at the output's size, into other images
+// of the same surfaces.
+bool NativeOutputPhase();
+void NativeNameOfLocked(const u8 *device_state, DrawCall &call, DrawMesh &mesh);
+bool NativeDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants &constants);
+bool NativeRepeatDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants &constants);
 
 // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_chain_reuse): set by backend/queued.cpp around a draw of its delta chain
 // (fnxf_xiii_renut_snapshot_deltas): the device chunks that changed since the chain's previous draw. The chain's chunks: the

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <new>
 
 namespace renut::nxs {
 
@@ -31,6 +32,13 @@ bool ContainerCache::Open(const std::string &base) {
   dat_path_ = base + ".dat";
   ok_ = LoadLocked() || StartLocked();
   return ok_;
+}
+
+// fnxf_xiii (2026-12-02): container_cache.h. The members' destructors free everything; a new cache in its place.
+void ContainerCache::Close() {
+  Sync();
+  this->~ContainerCache();
+  new (this) ContainerCache();
 }
 
 bool ContainerCache::IsOpen() {

@@ -68,31 +68,33 @@ bool VariantEntry::Parse(const std::string &line, VariantEntry &out) {
   return true;
 }
 
-bool MotionVariant(const VariantEntry &e) {
+uint32_t FxBits(const VariantEntry &e) {
   for (const auto &v : e.values)
     if (v.first == kVariantWordFx)
-      return (v.second & kVariantMotionBit) != 0;
-  return false;
+      return v.second & kVariantFxMask;
+  return 0;
 }
 
-bool StripMotion(VariantEntry &e) {
+uint32_t StripFx(VariantEntry &e) {
   for (auto it = e.values.begin(); it != e.values.end(); ++it) {
     if (it->first != kVariantWordFx)
       continue;
-    if (!(it->second & kVariantMotionBit))
-      return false;
-    it->second &= ~kVariantMotionBit;
+    const uint32_t bits = it->second & kVariantFxMask;
+    if (!bits)
+      return 0;
+    it->second &= ~kVariantFxMask;
     if (!it->second)
       e.values.erase(it);
     e.tag = 0;
     e.key = 0;
-    return true;
+    return bits;
   }
-  return false;
+  return 0;
 }
 
-uint64_t MotionTwinKey(uint64_t plain_key) {
-  uint64_t x = plain_key ^ 0x4D4F54494F4E5631ull;  // a 64-bit mixer (splitmix64's): one key from one key
+uint64_t FxTwinKey(uint64_t plain_key, uint32_t bits) {
+  // a 64-bit mixer (splitmix64's): one key from one key and the bits (the motion bit alone: as MotionTwinKey was)
+  uint64_t x = plain_key ^ 0x4D4F54494F4E5631ull ^ (uint64_t(bits & kVariantDrsBit) * 0x9E3779B97F4A7C15ull);
   x ^= x >> 30;
   x *= 0xBF58476D1CE4E5B9ull;
   x ^= x >> 27;
@@ -176,7 +178,7 @@ void VariantRecorder::Open(const std::string &path) {
   for (VariantEntry &e : LoadVariantList(path)) {
     // fnxf_xiii (2026-11-16): a motion-vector line counts as its plain form (the lists hold plain variants only; the
     // pre-pass's start check writes the list again without such lines)
-    if (StripMotion(e) && e.values.empty())
+    if (StripFx(e) && e.values.empty())
       continue;
     known_.push_back(e.Identity());
   }
@@ -189,7 +191,7 @@ void VariantRecorder::LoadKeys(const std::vector<std::string> &paths, uint64_t t
   std::unordered_map<std::string, uint64_t> keys;
   for (const std::string &path : paths) {
     for (const VariantEntry &e : LoadVariantList(path)) {
-      if (e.tag == tag && !MotionVariant(e))  // fnxf_xiii (2026-11-16): a twin's key is made (KeyOf), not listed
+      if (e.tag == tag && !FxBits(e))  // fnxf_xiii (2026-11-16): a twin's key is made (KeyOf), not listed
         keys.emplace(e.Identity(), e.key);  // the first list's line first, as the pre-pass merges them
     }
   }
@@ -213,18 +215,21 @@ bool VariantRecorder::KeyOf(uint64_t hash, bool pixel, const std::vector<std::pa
   // fnxf_xiii (2026-11-16): a motion-vector twin (FSR 3.1): its key from its plain form's, which is a listed
   // variant's or the shader's default variant's. (One compiled in this session before its plain form was known is
   // found above, under the key plume gave it.)
-  if (!StripMotion(e))
+  // fnxf_xiii (2026-11-19): the dynamic resolution's bit the same way (FxTwinKey: the key from the plain form's
+  // and the bits).
+  const uint32_t bits = StripFx(e);
+  if (!bits)
     return false;
   if (e.values.empty()) {
     if (!default_key)
       return false;
-    key = MotionTwinKey(default_key);
+    key = FxTwinKey(default_key, bits);
     return true;
   }
   it = keys_.find(e.Identity());
   if (it == keys_.end())
     return false;
-  key = MotionTwinKey(it->second);
+  key = FxTwinKey(it->second, bits);
   return true;
 }
 
@@ -235,14 +240,14 @@ void VariantRecorder::Record(const VariantEntry &entry) {
     keys_.emplace(identity, entry.key);  // fnxf_xiii (2026-10-24)
   if (!open_)
     return;
-  // fnxf_xiii (2026-11-16): the list holds plain variants only. A motion-vector variant (FSR 3.1 on) is recorded as its
-  // plain form when the list lacks it, without a key: the next start's pre-pass makes the key and compiles both
+  // fnxf_xiii (2026-11-16): the list holds plain variants only. A motion-vector variant (FSR 3.1 on) is recorded as
+  // its plain form when the list lacks it, without a key: the next start's pre-pass makes the key and compiles both
   // forms. The twin of a default variant leaves nothing to record.
   VariantEntry plain;
   const VariantEntry *line = &entry;
-  if (MotionVariant(entry)) {
+  if (FxBits(entry)) {
     plain = entry;
-    StripMotion(plain);
+    StripFx(plain);
     if (plain.values.empty())
       return;
     identity = plain.Identity();

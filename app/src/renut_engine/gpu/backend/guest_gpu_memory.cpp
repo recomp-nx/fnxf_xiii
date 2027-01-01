@@ -55,6 +55,15 @@ extern "C" bool RexGmWindowToOffset(uint64_t window_address, size_t* offset_out)
 extern "C" size_t RexGmCommittedBytes(void);
 extern "C" size_t RexGmMappedBytes(void);
 extern "C" uint32_t RexGmLastResult(void);
+#if defined(REX_SPLIT)  // fnxf_xiii (2026-12-27)
+#include <rex/ppc/split.h>
+struct RexGmRange {
+  size_t begin, end;
+};
+extern "C" uint8_t* RexGmOpenSecondWindow(const RexGmRange* ranges, size_t count);
+extern "C" void RexGmSecondReport(char* out, size_t size);
+REXCVAR_DECLARE(bool, fnxf_xiii_split);
+#endif
 
 namespace plume {
 void deko3dLog(const char *fmt, ...);  // plume_deko3d.cpp (deko3d.log)
@@ -133,6 +142,26 @@ bool Enable(VideoState &s) {
     return false;
   }
   const double premap_ms = MsSince(t1);
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+  // fnxf_xiii (2026-12-27, fnxf_xiii_split): the drawing thread's window of the game's memory, now: once the GPU has the physical
+  // memory the kernel maps it nowhere else (sdk guest_memory_switch.h; the ranges it has a copy of: rex/ppc/split.h).
+  if (REXCVAR_GET(fnxf_xiii_split)) {
+    // And the store cards of those: the drawing's stores mark its own, which nobody reads. Where only the drawing has written since the
+    // last frame the two are the same (fnxf_xiii_split.cpp FindPages).
+    constexpr uint32_t kCardPage = 4096;
+    const RexGmRange own[4] = {{rex::split::kHeapBegin >> 12, rex::split::kHeapEnd >> 12},
+                               {(rex::split::kDataBegin >> 12) & ~(kCardPage - 1), ((rex::split::kDataEnd >> 12) + kCardPage - 1) & ~(kCardPage - 1)},
+                               {rex::split::kHeapBegin, rex::split::kHeapEnd},
+                               {rex::split::kDataBegin, rex::split::kDataEnd}};
+    if (!RexGmOpenSecondWindow(own, 4)) {
+      const uint32_t why = RexGmLastResult();
+      char report[256];
+      RexGmSecondReport(report, sizeof(report));
+      Say(true, "[split] the second window is NOT mapped (result {:#x}), the game draws on its main thread; heap room {} MB; {}", why,
+          HeapRoomBytes() >> 20, report);
+    }
+  }
+#endif
   // 3. The shadow of all of it, one range.
   uint8_t *shadow = RexGmContiguousShadow(offset, kPhysicalBytes);
   if (!shadow) {

@@ -81,6 +81,7 @@ REX_HOOK_RAW(__imp__XamDbgPrint) {
 //=============================================================================
 
 REX_HOOK_RAW(__imp__sprintf) {
+  REX_SPLIT_TEXT(1);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   uint32_t format_ptr = ctx.r4.u32;
 
@@ -106,6 +107,7 @@ REX_HOOK_RAW(__imp__sprintf) {
 }
 
 REX_HOOK_RAW(__imp___snprintf) {
+  REX_SPLIT_TEXT(1);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   int32_t buffer_count = static_cast<int32_t>(ctx.r4.u32);
   uint32_t format_ptr = ctx.r5.u32;
@@ -143,6 +145,7 @@ REX_HOOK_RAW(__imp___snprintf) {
 //=============================================================================
 
 REX_HOOK_RAW(__imp__swprintf) {
+  REX_SPLIT_TEXT(2);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   uint32_t format_ptr = ctx.r4.u32;
 
@@ -169,6 +172,7 @@ REX_HOOK_RAW(__imp__swprintf) {
 }
 
 REX_HOOK_RAW(__imp___snwprintf) {
+  REX_SPLIT_TEXT(2);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   int32_t buffer_count = static_cast<int32_t>(ctx.r4.u32);
   uint32_t format_ptr = ctx.r5.u32;
@@ -208,6 +212,7 @@ REX_HOOK_RAW(__imp___snwprintf) {
 //=============================================================================
 
 REX_HOOK_RAW(__imp__vsprintf) {
+  REX_SPLIT_TEXT(1);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   uint32_t format_ptr = ctx.r4.u32;
   uint32_t arg_ptr = ctx.r5.u32;
@@ -234,6 +239,7 @@ REX_HOOK_RAW(__imp__vsprintf) {
 }
 
 REX_HOOK_RAW(__imp___vsnprintf) {
+  REX_SPLIT_TEXT(1);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   int32_t buffer_count = static_cast<int32_t>(ctx.r4.u32);
   uint32_t format_ptr = ctx.r5.u32;
@@ -271,6 +277,7 @@ REX_HOOK_RAW(__imp___vsnprintf) {
 //=============================================================================
 
 REX_HOOK_RAW(__imp__vswprintf) {
+  REX_SPLIT_TEXT(2);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   uint32_t format_ptr = ctx.r4.u32;
   uint32_t arg_ptr = ctx.r5.u32;
@@ -298,6 +305,7 @@ REX_HOOK_RAW(__imp__vswprintf) {
 }
 
 REX_HOOK_RAW(__imp___vsnwprintf) {
+  REX_SPLIT_TEXT(2);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
   uint32_t buffer_ptr = ctx.r3.u32;
   int32_t buffer_count = static_cast<int32_t>(ctx.r4.u32);
   uint32_t format_ptr = ctx.r5.u32;

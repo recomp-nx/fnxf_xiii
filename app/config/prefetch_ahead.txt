@@ -1,0 +1,63 @@
+# fnxf_xiii (2026-12-23): prefetch rules for tools/prefetch_ahead.py (from FNXF XIII-LR), a line a rule:
+#   <guest address of a load> lines|ahead|array <numbers>   # <the load's instruction> in <function>: <share>
+# Found by the memtrace kit's search (the base's tools/prefetch_tune.py, miss_replay's model of the Switch's caches) on
+# two Xenia recordings of FF XIII (learned on the first, judged on the second): 54 rules, 4.04 % of the model's cycles
+# gone on the second. Here the 51 worth 0.02 % or more (the share after each rule: how much more the judged
+# recording's cycles are without it). The instruction after # is checked against the generated code's note at the
+# address: a rule whose note differs is not put in (named at the end of the run). In app/config, not app/:
+# tools/leaf_dead_stores.py, where it runs, takes the addresses in app/*.txt for functions whose address is taken.
+#   lines O ...      the lines at these offsets of the pointer the load fetched
+#   ahead O          the line O bytes from the load's own address (a walk through memory)
+#   array S O ...    the pointer S bytes further on in the array the load reads (the same 4 KB page only), its lines
+# An offset with f behind it: into the L2 only.
+827F0968 array 36 96 128 48                             # lwz r11,0(r11) in sub_827F0890: +0.21 %
+82770390 lines 0 32 100                                 # lwz r3,0(r31) in sub_82770360: +0.20 %
+8277217C ahead 128                                      # lha r11,24(r27) in sub_827720F0: +0.18 %
+827D5278 array 12 297 0 409 424 160f                    # lwz r31,0(r28) in sub_827D51B8: +0.17 %
+828F4BB4 array 8 0 48 100 132                           # lwzx r3,r29,r11 in sub_828F4B60: +0.14 %
+82761D9C ahead 512                                      # lwz r31,0(r7) in sub_82761CE0: +0.14 %
+829BAA8C lines 6 38 102f 198f 230f 294f 326f 374f 406f 918f# lwz r4,80(r1) in sub_829BAA30: +0.13 %
+82763A64 lines 152 0 280                                # lwz r3,20(r31) in sub_82763A00: +0.13 %
+8292E96C ahead 96f                                      # lwz r29,84(r11) in sub_8292E8A8: +0.12 %
+829E1470 ahead 256                                      # lwz r11,0(r3) in sub_829E13C8: +0.11 %
+827FC728 array 36 112 48                                # lwz r31,0(r11) in sub_827FC610: +0.11 %
+8280CEC4 lines 80                                       # lwz r11,32(r11) in sub_8280CE58: +0.11 %
+822F8F54 ahead 256                                      # lwz r11,132(r3) in sub_822F8F40: +0.11 %
+8276FC10 lines 0 100 192                                # lwz r3,0(r31) in sub_8276FBE0: +0.09 %
+826AA2BC ahead 256                                      # lhz r11,16(r31) in sub_826AA230: +0.09 %
+828F0260 lines 208 280 352 424 1072                     # lwz r11,36(r3) in sub_828F0260: +0.08 %
+829F669C lines 56 116                                   # lwz r11,80(r3) in sub_829F6690: +0.08 %
+8292EA94 lines 132 168 216f                             # lwz r5,92(r1) in sub_8292E8A8: +0.08 %
+828F11EC array 8 0 48 88 132                            # lwzx r3,r29,r11 in sub_828F11A0: +0.08 %
+82762E30 ahead 192f                                     # lhz r10,152(r3) in sub_82762E10: +0.07 %
+827F9C8C lines 48 196 256 116                           # lwzx r3,r29,r11 in sub_827F9C58: +0.07 %
+827D6104 array 24 268f 296f                             # lwz r31,0(r27) in sub_827D6040: +0.07 %
+8292DC3C ahead 384f                                     # ld r29,0(r31) in sub_8292DBD0: +0.07 %
+829B187C lines 102f 164f 204f 260f 324f                 # lwz r10,0(r5) in sub_829B1850: +0.07 %
+8280E9D0 lines 80f 140f 180f 216f                       # lwz r9,12(r10) in sub_8280E9B0: +0.07 %
+82794CBC lines 364f                                     # lwz r7,4(r8) in sub_82794C28: +0.06 %
+828C1AD0 ahead 384f                                     # lbz r11,75(r30) in sub_828C1AA0: +0.06 %
+827A82AC lines 1056f 1152f 80f 496f 448f 336f 592f      # lwz r31,64(r3) in sub_827A8288: +0.06 %
+822F91E0 ahead 384                                      # lwz r11,92(r3) in sub_822F91D0: +0.05 %
+8292D170 array 12 11 67 79                              # lwz r3,8(r3) in sub_8292D170: +0.05 %
+8292ECB0 ahead 288f                                     # lwz r29,80(r31) in sub_8292E8A8: +0.04 %
+829F494C ahead 128                                      # lwz r31,0(r11) in sub_829F4920: +0.04 %
+82794BBC ahead 64                                       # lwz r7,0(r11) in sub_82794B68: +0.04 %
+82772170 ahead 128                                      # lwzx r27,r22,r11 in sub_827720F0: +0.04 %
+827FFBDC lines 408f 472f 536f 632f 712f                 # lwz r29,56(r3) in sub_827FFB70: +0.04 %
+824C5830 lines 32 228 244 160 128                       # lwz r31,32(r31) in sub_824C57E8: +0.04 %
+829E1460 ahead 64                                       # lwz r31,4(r31) in sub_829E13C8: +0.04 %
+829C7288 ahead -64                                      # lfs f13,0(r7) in sub_829C7260: +0.04 %
+827A82DC ahead 128                                      # lha r10,240(r31) in sub_827A8288: +0.04 %
+82756FB4 ahead 128                                      # lwz r11,0(r3) in sub_82756F80: +0.03 %
+8277039C ahead 64                                       # lwz r4,24(r11) in sub_82770360: +0.03 %
+8279A118 ahead 64                                       # lwz r11,0(r28) in sub_8279A0B8: +0.03 %
+8273471C lines 608 688 732                              # lwz r3,168(r31) in sub_827346E0: +0.03 %
+827E7920 array 4 28 358 144f 80f                        # lwzx r3,r11,r10 in sub_827E7918: +0.03 %
+828F35D0 lines 224 296f 368f 440f 512f 584f             # lwz r11,8(r3) in sub_828F35D0: +0.03 %
+828C5D10 ahead 128                                      # lhz r11,38(r31) in sub_828C5CF0: +0.03 %
+824C58F8 lines 20 688 80 292                            # lwz r31,32(r31) in sub_824C5868: +0.02 %
+82793428 ahead -256                                     # lwz r3,4(r3) in sub_82793428: +0.02 %
+824DF0D4 ahead 64                                       # lwz r4,-4(r8) in sub_824DF0B0: +0.02 %
+828F4BB8 ahead -64                                      # lwz r11,0(r3) in sub_828F4B60: +0.02 %
+827E5B50 lines 160 308 456                              # lwz r11,28(r3) in sub_827E5B30: +0.02 %

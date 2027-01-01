@@ -179,7 +179,15 @@ namespace plume {
     };
     BufferArena g_bufferArena;
 
+    // fnxf_xiii (2026-11-30): the application's common pool (Deko3DOptions): all four functions, or none.
+    bool poolOn() {
+        return g_deko3dOptions.poolPieceTake && g_deko3dOptions.poolBlockAlloc && g_deko3dOptions.poolFree &&
+               g_deko3dOptions.poolFreePieces;
+    }
+
     void freeStorage(uint8_t *storage) {
+        if (g_deko3dOptions.poolFree && g_deko3dOptions.poolFree(storage))
+            return;  // fnxf_xiii (2026-11-30): a piece or block of the pool, given back
         if (g_bufferArena.owns(storage))
             g_bufferArena.release(storage);
         else
@@ -779,7 +787,8 @@ namespace plume {
         dkImageLayoutInitialize(&layout, &m);
         const uint64_t size = dkImageLayoutGetSize(&layout);
         const uint32_t alignment = dkImageLayoutGetAlignment(&layout);
-        if (size > 0xFFFFFFFFull || !device->imageAlloc(uint32_t(size), alignment, alloc)) {
+        // fnxf_xiii (2026-11-30): what is not a render target is the texture cache's (the image heap's limit).
+        if (size > 0xFFFFFFFFull || !device->imageAlloc(uint32_t(size), alignment, alloc, !render)) {
             logf("texture %ux%ux%u format %d: no memory for %" PRIu64 " bytes", desc.width, desc.height, desc.depth,
                  int(desc.format), size);
             return;
@@ -1045,7 +1054,12 @@ namespace plume {
     Deko3DQueryPool::Deko3DQueryPool(Deko3DDevice *device, uint32_t count) : device(device) {
         results.resize(count);
         // A counter report is 16 bytes: the counter, then the GPU timestamp.
-        block = device->makeBlock(alignUp(std::max<uint32_t>(count, 1) * 16, DK_MEMBLOCK_ALIGNMENT), DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, "query pool");
+        // fnxf_xiii (2026-12-16, from mf2_nx): GpuUncached. The CPU reads the reports while the GPU is still at work
+        // (the occlusion queries poll them); with GpuCached a report sat in the GPU's L2 until a flush or an eviction,
+        // so the CPU saw it late, out of order (a later report visible, an earlier one not) and, with the GPU idle, not
+        // at all (mf2_nx: waits of 12-19 s for a result). Uncached, each report goes to memory when the GPU writes it,
+        // in the order it writes them.
+        block = device->makeBlock(alignUp(std::max<uint32_t>(count, 1) * 16, DK_MEMBLOCK_ALIGNMENT), DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached, "query pool");
         if (block)
             memset(dkMemBlockGetCpuAddr(block), 0, count * 16);
     }
@@ -1185,8 +1199,13 @@ namespace plume {
         memset(dkMemBlockGetCpuAddr(zeroBlock), 0, ZeroSize);
         zeroAddr = dkMemBlockGetGpuAddr(zeroBlock);
 
+        // fnxf_xiii (2026-11-30): with the application's pool the image heap's chunks and the large buffers' storage
+        // are pieces and blocks of it, taken as needed and given back: nothing is reserved here.
+        if (poolOn())
+            logf("image heap and large buffers: from the common pool (%u pieces free; the image heap up to %u for the "
+                 "texture cache)", g_deko3dOptions.poolFreePieces(), g_deko3dOptions.imagePiecesMax);
         // fnxf_xiii (2026-10-22): the image heap's first chunks now, before the heap fragments (imageReserveChunks).
-        {
+        if (!poolOn()) {
             std::lock_guard<std::mutex> lock(heapMutex);
             for (uint32_t i = 0; i < g_deko3dOptions.imageReserveChunks; i++) {
                 Chunk c;
@@ -1201,7 +1220,7 @@ namespace plume {
                 logf("image heap: %zu chunks of %u MiB reserved with the device", chunks.size(), ImageChunkSize >> 20);
         }
         // fnxf_xiii (2026-10-24): the buffer arena, while the heap is still in one piece (bufferArenaMB).
-        if (g_deko3dOptions.bufferArenaMB) {
+        if (g_deko3dOptions.bufferArenaMB && !poolOn()) {
             if (g_bufferArena.init(g_deko3dOptions.bufferArenaMB)) {
                 uint64_t heapFree = 0, processFree = 0;
                 memoryFigures(heapFree, processFree);
@@ -1352,7 +1371,9 @@ namespace plume {
         return out;
     }
 
-    DkMemBlock Deko3DDevice::makeBlock(uint32_t size, uint32_t flags, const char *what) {
+    DkMemBlock Deko3DDevice::makeBlock(uint32_t size, uint32_t flags, const char *what, bool *pooled) {
+        if (pooled)
+            *pooled = false;
         DkMemBlockMaker m;
         dkMemBlockMakerDefaults(&m, dk, alignUp(size, DK_MEMBLOCK_ALIGNMENT));
         m.flags = flags;
@@ -1387,9 +1408,26 @@ namespace plume {
         // own aligned_alloc fails (the game's first gameplay scenes: 776 MB of the heap free in 42,864 pieces, none of
         // them the 64 MB of a new image heap chunk). A failure is now a null block, which the callers handle.
         const auto storageStart = std::chrono::steady_clock::now();  // fnxf_xiii (2026-10-28): NoteSlowBlock
-        bool fromArena = false;
+        bool fromArena = false, fromPool = false;
         uint8_t *storage = nullptr;
-        if (!(flags & (DkMemBlockFlags_Image | DkMemBlockFlags_Code)) &&
+        if (poolOn()) {
+            // fnxf_xiii (2026-11-30): the pool: a whole piece for an image heap chunk; a block for a buffer or
+            // a shader code block of bufferArenaMinMB and up. None free: the heap below, as when the arena is full.
+            if (flags & DkMemBlockFlags_Image) {
+                if (m.size == ImageChunkSize)
+                    storage = static_cast<uint8_t *>(g_deko3dOptions.poolPieceTake());
+            } else if (m.size >= (uint64_t(g_deko3dOptions.bufferArenaMinMB) << 20) && m.size <= ImageChunkSize) {
+                storage = static_cast<uint8_t *>(g_deko3dOptions.poolBlockAlloc(size_t(m.size)));
+                static std::atomic<uint32_t> none_logged{0};
+                if (!storage && none_logged.fetch_add(1) < 8)
+                    logf("common pool: no %u KiB block free (%u pieces free): %s from the heap", size >> 10,
+                         g_deko3dOptions.poolFreePieces(), what);
+            }
+            fromPool = storage != nullptr;
+            if (pooled)
+                *pooled = fromPool;
+        }
+        else if (!(flags & (DkMemBlockFlags_Image | DkMemBlockFlags_Code)) &&
             m.size >= (uint64_t(g_deko3dOptions.bufferArenaMinMB) << 20))
         {
             storage = g_bufferArena.alloc(m.size);  // fnxf_xiii (2026-10-24): the buffer arena first
@@ -1427,11 +1465,11 @@ namespace plume {
             const auto end = std::chrono::steady_clock::now();
             NoteSlowBlock(block, what, uint32_t(m.size), flags,
                           std::chrono::duration<double, std::milli>(createStart - storageStart).count(),
-                          std::chrono::duration<double, std::milli>(end - createStart).count(), fromArena);
+                          std::chrono::duration<double, std::milli>(end - createStart).count(), fromArena || fromPool);
         }
         noteBlock(uint32_t(m.size), true, what);
         std::lock_guard<std::mutex> lock(guardMutex);
-        guarded.push_back({block, storage, m.size, what});
+        guarded.push_back({block, storage, m.size, what, fromPool});
         return block;
 #endif
     }
@@ -1445,7 +1483,7 @@ namespace plume {
             std::lock_guard<std::mutex> lock(guardMutex);
             for (const GuardedBlock &g : guarded) {
                 Kind &k = kinds[g.what ? g.what : "?"];
-                const bool in_arena = g_bufferArena.owns(g.storage);
+                const bool in_arena = g.pooled || g_bufferArena.owns(g.storage);  // fnxf_xiii (2026-11-30): or the pool
                 (in_arena ? k.arena : k.heap) += g.size;
                 (in_arena ? arena : heap) += g.size;
                 k.count++;
@@ -1553,7 +1591,7 @@ namespace plume {
         }
     }
 
-    bool Deko3DDevice::imageAlloc(uint32_t size, uint32_t alignment, Deko3DImageAlloc &out) {
+    bool Deko3DDevice::imageAlloc(uint32_t size, uint32_t alignment, Deko3DImageAlloc &out, bool cache) {
         size = alignUp(size, 256);
         alignment = std::max<uint32_t>(alignment, 256);
         collectRetired();
@@ -1580,22 +1618,101 @@ namespace plume {
             }
             if (pass == 0) {
                 uint32_t chunkSize = std::max(ImageChunkSize, alignUp(size + alignment, DK_MEMBLOCK_ALIGNMENT));
+                // fnxf_xiii (2026-11-30): with the pool, the texture cache's images hold imagePiecesMax pieces at
+                // most: past that the image gets a chunk of its own from the heap (below), given back when it goes.
+                bool limited = false;
+                if (cache && poolOn()) {
+                    uint32_t pieces = 0;
+                    for (const Chunk &o : chunks)
+                        pieces += o.block && o.piece;
+                    limited = pieces >= g_deko3dOptions.imagePiecesMax;
+                }
                 Chunk c;
-                c.block = makeBlock(chunkSize, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "image heap chunk");
+                bool pooled = false;
+                if (!limited)
+                    c.block = makeBlock(chunkSize, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "image heap chunk", &pooled);
                 // fnxf_xiii (2026-10-22): a fragmented heap may still have the image's own size where it has no 64 MB.
                 if (!c.block && chunkSize > alignUp(size + alignment, DK_MEMBLOCK_ALIGNMENT)) {
                     chunkSize = alignUp(size + alignment, DK_MEMBLOCK_ALIGNMENT);
-                    c.block = makeBlock(chunkSize, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "image heap chunk (just the image)");
+                    c.block = makeBlock(chunkSize, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "image heap chunk (just the image)", &pooled);
                 }
                 if (!c.block)
                     return false;
                 c.size = chunkSize;
+                c.piece = pooled;
                 c.freeList.push_back({0, chunkSize});
-                chunks.push_back(std::move(c));
-                logf("image heap: chunk %zu of %u MiB", chunks.size(), chunkSize >> 20);
+                // fnxf_xiii (2026-11-30): a chunk given back (trimImageHeapLocked) left its entry: used again (an
+                // image names its chunk by the entry's index).
+                size_t at = chunks.size();
+                for (size_t i = 0; i < chunks.size(); i++) {
+                    if (!chunks[i].block) {
+                        at = i;
+                        break;
+                    }
+                }
+                if (at == chunks.size())
+                    chunks.push_back(std::move(c));
+                else
+                    chunks[at] = std::move(c);
+                static std::atomic<uint32_t> chunk_logged{0};
+                if (chunk_logged.fetch_add(1) < 64)
+                    logf("image heap: chunk %zu of %u MiB%s", at + 1, chunkSize >> 20,
+                         pooled ? " (a piece of the pool)" : limited ? " (the texture cache is at its limit)" : "");
             }
         }
         return false;
+    }
+
+    // fnxf_xiii (2026-11-30): plume_deko3d.h. A chunk whose every image is gone: one made for a single image goes back to
+    // the heap at once; a piece of the pool goes back once the pool has fewer than imagePiecesKeepBelow pieces free,
+    // and one empty piece always stays.
+    void Deko3DDevice::trimImageHeapLocked() {
+        if (!poolOn())
+            return;
+        auto whole = [](const Chunk &c) {
+            return c.block && c.freeList.size() == 1 && c.freeList[0].first == 0 && c.freeList[0].second == c.size;
+        };
+        uint32_t emptyPieces = 0;
+        bool any = false;
+        for (const Chunk &c : chunks) {
+            emptyPieces += whole(c) && c.piece;
+            any = any || whole(c);
+        }
+        if (!any)
+            return;
+        const bool few = g_deko3dOptions.poolFreePieces() < g_deko3dOptions.imagePiecesKeepBelow;
+        for (size_t i = chunks.size(); i-- > 0;) {
+            Chunk &c = chunks[i];
+            if (!whole(c))
+                continue;
+            if (c.piece) {
+                if (!few || emptyPieces <= 1)
+                    continue;
+                emptyPieces--;
+            }
+            static std::atomic<uint32_t> logged{0};
+            if (logged.fetch_add(1) < 64)
+                logf("image heap: chunk %zu (%u MiB, %s) empty: given back", i + 1, c.size >> 20,
+                     c.piece ? "a piece of the pool" : "made for one image");
+            destroyBlock(c.block);
+            c.block = nullptr;
+            c.size = 0;
+            c.piece = false;
+            c.freeList.clear();
+        }
+    }
+
+    void Deko3DDevice::imageHeapUse(uint64_t &freeBytes, uint32_t &pieces) {
+        std::lock_guard<std::mutex> lock(heapMutex);
+        freeBytes = 0;
+        pieces = 0;
+        for (const Chunk &c : chunks) {
+            if (!c.block)
+                continue;
+            pieces += c.piece;
+            for (const auto &f : c.freeList)
+                freeBytes += f.second;
+        }
     }
 
     void Deko3DDevice::retire(const Deko3DImageAlloc &image, DkMemBlock block) {
@@ -1621,6 +1738,12 @@ namespace plume {
 
     void Deko3DDevice::collectRetired() {
         std::lock_guard<std::mutex> lock(retireMutex);
+        // fnxf_xiii (2026-11-30): with the pool short of free pieces, the image heap's empty chunks go back to it
+        // (here: once a submission and at every image made, whether or not an image was freed since).
+        if (poolOn() && g_deko3dOptions.poolFreePieces() < g_deko3dOptions.imagePiecesKeepBelow) {
+            std::lock_guard<std::mutex> heap(heapMutex);
+            trimImageHeapLocked();
+        }
         if (retired.empty())
             return;
         uint64_t done = completedSerial.load();
@@ -1645,7 +1768,12 @@ namespace plume {
                 retired[kept++] = r;
             }
         }
+        const bool freed = kept != retired.size();
         retired.resize(kept);
+        if (freed && poolOn()) {  // fnxf_xiii (2026-11-30): a chunk made for one image, now empty, back to the heap
+            std::lock_guard<std::mutex> heap(heapMutex);
+            trimImageHeapLocked();
+        }
     }
 
     // ---- shaders

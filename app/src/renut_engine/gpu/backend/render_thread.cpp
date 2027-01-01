@@ -1,4 +1,8 @@
 #include <chrono>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
+#if defined(__SWITCH__)
+#include <switch.h>
+#endif
 /**
  * @file    gpu/backend/render_thread.cpp
  */
@@ -161,6 +165,20 @@ bool WakeApartOn() {
   return fnxf_xiii::OnceFlag(on, [] { return REXCVAR_GET(fnxf_xiii_renut_wake_apart); });
 }
 // Ends the render thread's sleep (fnxf_xiii_renut_wake_apart). With or without g_mutex; never with g_sleep_mutex.
+#if defined(__SWITCH__)
+// fnxf_xiii (2026-12-30, from tw2de): without a lock. The sleeper held g_sleep_mutex each time it went to sleep or came back, and the drawing thread
+// waited for it there (1.3 ms a frame in LR). g_wake_word: 1 once woken; who finds it 1 has nothing to do.
+std::atomic<uint32_t> g_wake_word{0};
+void WakeRenderApart() {
+  if (g_wake_word.exchange(1, std::memory_order_seq_cst) == 0)
+    svcSignalToAddress(&g_wake_word, SignalType_Signal, 0, 1);
+}
+// Until woken, or 2 ms at the most with `slices`. What it sleeps for is looked at again after it (the word is cleared first).
+void SleepRenderApart(bool slices) {
+  svcWaitForAddress(&g_wake_word, ArbitrationType_WaitIfEqual, 0, slices ? 2'000'000 : -1);
+  g_wake_word.exchange(0, std::memory_order_seq_cst);
+}
+#else
 void WakeRenderApart() {
   {
     std::lock_guard sleep(g_sleep_mutex);
@@ -168,6 +186,15 @@ void WakeRenderApart() {
   }
   g_sleep_cv.notify_one();
 }
+void SleepRenderApart(bool slices) {
+  std::unique_lock sleep(g_sleep_mutex);
+  if (slices)
+    g_sleep_cv.wait_for(sleep, std::chrono::milliseconds(2), [] { return g_wake_pending; });
+  else
+    g_sleep_cv.wait(sleep, [] { return g_wake_pending; });
+  g_wake_pending = false;
+}
+#endif
 std::condition_variable g_done_cv;  // work done: frames, fences, drains; or stopped
 // fnxf_xiii (2026-10-20, from sa2-nx, fnxf_xiii_renut_done_notify_waiters): threads in g_done_cv's waits (under g_mutex). A done signal goes
 // only when there is one: a waiter checks its condition under g_mutex before it counts itself and sleeps, and the
@@ -343,8 +370,10 @@ void ExecuteItem(Item &item) {
 // they are published, at most kRingRun before the done bookkeeping (Drain's count, the done waiters).
 constexpr size_t kRingRun = 256;
 void RunRing() {
-  static const bool batch_clock = REXCVAR_GET(fnxf_xiii_renut_batch_clock);
-  static const bool prefetch = REXCVAR_GET(fnxf_xiii_renut_prefetch_next);
+  static std::atomic<int8_t> batch_clock_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool batch_clock = rex::OnceFlag(batch_clock_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_batch_clock)); });
+  static std::atomic<int8_t> prefetch_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool prefetch = rex::OnceFlag(prefetch_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_prefetch_next)); });
   uint64_t pos = g_dequeue.load(std::memory_order_relaxed);
   for (;;) {
     // (fnxf_xiii_renut_ring_draw_runs) caught up with the drawing thread's open run: closed and taken now.
@@ -359,6 +388,15 @@ void RunRing() {
       if (g_ring_runs)
         CloseRingRun(pos, 3, false);
     }
+#if defined(__SWITCH__)
+    // fnxf_xiii (2026-12-30, from tw2de): a short look before anything else: the next item is often about to come, a sleep and its wake cost both
+    // threads more, and the drawing thread's open run is not cut off at its first draws.
+    if (!RingReady(pos) && !g_stop_flag.load(std::memory_order_relaxed)) {
+      const uint64_t until = armGetSystemTick() + 288;  // 15 us
+      while (!RingReady(pos) && armGetSystemTick() < until)
+        __asm__ volatile("isb");
+    }
+#endif
     if (!RingReady(pos)) {
       g_waiting.store(true, std::memory_order_seq_cst);
       const bool slices = WakeBatch() > 1 || g_ring_runs;
@@ -369,12 +407,7 @@ void RunRing() {
           if (RingReadySc(pos) || g_stop_flag.load(std::memory_order_acquire) ||
               g_idle_work.load(std::memory_order_relaxed))
             break;
-          std::unique_lock sleep(g_sleep_mutex);
-          if (slices)
-            g_sleep_cv.wait_for(sleep, std::chrono::milliseconds(2), [] { return g_wake_pending; });
-          else
-            g_sleep_cv.wait(sleep, [] { return g_wake_pending; });
-          g_wake_pending = false;
+          SleepRenderApart(slices);
         }
       } else if (!RingReadySc(pos)) {
         std::unique_lock lock(g_mutex);
@@ -482,14 +515,7 @@ void Run() {
         while (g_queue.empty() && !g_stopping) {
           g_render_waiting = true;
           lock.unlock();
-          {
-            std::unique_lock sleep(g_sleep_mutex);
-            if (WakeBatch() > 1)
-              g_sleep_cv.wait_for(sleep, std::chrono::milliseconds(2), [] { return g_wake_pending; });
-            else
-              g_sleep_cv.wait(sleep, [] { return g_wake_pending; });
-            g_wake_pending = false;
-          }
+          SleepRenderApart(WakeBatch() > 1);
           lock.lock();
           g_render_waiting = false;
         }
@@ -513,12 +539,14 @@ void Run() {
     // first loading screen (a game thread's hook waits on the lock while the render thread's next item waits on it):
     // each item takes the lock on its own, as before.
     Clock::time_point start = Clock::now();
-    static const bool batch_clock = REXCVAR_GET(fnxf_xiii_renut_batch_clock);
+    static std::atomic<int8_t> batch_clock_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const bool batch_clock = rex::OnceFlag(batch_clock_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_batch_clock)); });
     if (batch_clock) {
       // fnxf_xiii (2026-10-20, from sa2-nx): the batch's start for every item (QueueFrame's item counts its frame up to itself from
       // there and leaves the rest of the batch to the next frame), one clock read at the end.
       g_item_start = start;
-      static const bool prefetch = REXCVAR_GET(fnxf_xiii_renut_prefetch_next);
+      static std::atomic<int8_t> prefetch_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+      const bool prefetch = rex::OnceFlag(prefetch_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_renut_prefetch_next)); });
       const size_t n = batch.size();
       for (size_t i = 0; i < n; ++i) {
         if (prefetch && i + 1 < n)

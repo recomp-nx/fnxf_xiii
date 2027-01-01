@@ -239,6 +239,24 @@ bool RexGmPin(size_t offset, size_t length, bool pin);
 /* fnxf_xiii (2026-10-30): whether the committed memory behind a window address is pinned (RexGmPin). */
 bool RexGmIsPinned(uint64_t window_address);
 
+/*
+ * fnxf_xiii (2026-12-27, the split: rex/ppc/split.h, NOTES.md): a second window: the first one's memory at the first one's
+ * address with address bit `bit` set, but for the private ranges (window offsets), which get memory of their own with the
+ * first window's bytes in it. RexGmWantSecondWindow before RexGmInit (it chooses the place); RexGmOpenSecondWindow maps
+ * what is committed, all at once (before a chunk is pinned: the kernel refuses later); what is committed after it goes
+ * into both windows. Returns the second base, or NULL (RexGmLastResult) and then nothing of it is left mapped.
+ */
+typedef struct {
+    size_t begin, end;
+} RexGmRange;
+void RexGmWantSecondWindow(unsigned bit, bool second);  /* second false: only that the bit is clear in the window's addresses */
+uint8_t* RexGmOpenSecondWindow(const RexGmRange* ranges, size_t count);
+uint8_t* RexGmSecondBase(void);
+/* One line for the log: where it lies, and what failed. */
+void RexGmSecondReport(char* out, size_t size);
+/* The committed parts of the private ranges (window offsets), up to `max` of them; returns how many there are. */
+size_t RexGmPrivateParts(RexGmRange* out, size_t max);
+
 #ifdef __cplusplus
 }
 #endif

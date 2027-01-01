@@ -32,6 +32,8 @@
  *    from one would take it away from all of them.
  */
 
+#include <rex/cvar.h>
+#include <rex/ppc/split.h>  // fnxf_xiii (2026-12-31)
 #include <rex/platform.h>
 
 #if REX_PLATFORM_SWITCH
@@ -45,6 +47,12 @@
 #include <rex/memory/utils.h>
 
 #include "guest_memory_switch.h"
+
+// fnxf_xiii (2026-12-27): the split (NOTES.md; app/src/cpu/fnxf_xiii_split.cpp).
+REXCVAR_DEFINE_BOOL(fnxf_xiii_split, true, "Game/Enhancements",
+                    "The drawing half of a frame on a thread of its own, on its own copy of the game's memory, while the game "
+                    "goes on with the next step")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace rex::memory {
 
@@ -259,6 +267,9 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
   // Horizon has no named shared memory and no sparse memory. The "file" is the
   // window of the guest memory core, and it is reserved here, empty. Real memory
   // arrives with AllocFixed(kCommit).
+#if defined(REX_SPLIT)
+  if (!RexGmBase()) RexGmWantSecondWindow(rex::split::kWindowBit, REXCVAR_GET(fnxf_xiii_split));  // fnxf_xiii (2026-12-31)
+#endif
   if (!RexGmBase() && !RexGmInit(AlignUp(length))) {
     REXLOG_ERROR("Could not reserve the guest window of 0x{:X} bytes. "
                  "Title takeover is required: in applet mode there is no room.",

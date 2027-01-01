@@ -71,6 +71,11 @@ std::atomic<size_t> g_size_fast{0};
  */
 std::atomic<uint8_t*> g_base_fast{nullptr};
 
+/* fnxf_xiii (2026-12-27): the second window (guest_memory_switch.h, RexGmOpenSecondWindow). */
+unsigned g_second_bit = 0;     /* the base has this address bit clear; 0: no matter */
+bool g_second_wanted = false;
+std::atomic<uint8_t*> g_second_fast{nullptr};
+
 struct State {
     /*
      * Exclusive lock, and it cannot be replaced by a reader/writer one.
@@ -131,6 +136,22 @@ struct State {
      * meanwhile (RexGmIsPinned). RexGmPin applies both when the span is unpinned.
      */
     std::set<size_t> pin_protected, pin_unmapped;
+
+    /* fnxf_xiii (2026-12-27): the second window (RexGmOpenSecondWindow). */
+    struct SecondPart {
+        size_t   chunk;    /* the chunk's offset */
+        size_t   win_off;
+        size_t   length;
+        uint8_t* src;      /* mapped from here */
+        void*    backing;  /* a private part's own memory (its code alias is src), or NULL */
+    };
+    uint8_t* second = nullptr;  /* its place, chosen by RexGmInit */
+    VirtmemReservation* second_reservation = nullptr;
+    bool second_open = false;
+    std::vector<RexGmRange> private_ranges;
+    std::vector<SecondPart> second_parts;
+    int second_step = 0, second_refusals = 0;  /* what failed (RexGmSecondReport) */
+    size_t second_at = 0, second_length = 0;
 };
 
 State& S() {
@@ -394,6 +415,145 @@ void UnmapChunkFromViews(State& s, const Chunk& c) {
     }
 }
 
+/* fnxf_xiii (2026-12-27): the second window (RexGmOpenSecondWindow). */
+bool MapSecondPart(State& s, const Chunk& c, size_t win_off, uint8_t* src, size_t len, bool own) {
+    State::SecondPart p{c.offset, win_off, len, src, nullptr};
+    const auto failed = [&](int step, Result rc) {
+        s.last_result = rc;
+        s.second_step = step;
+        s.second_at = win_off;
+        s.second_length = len;
+        return false;
+    };
+    if (own) {
+        const size_t align = (len >= kBlockSize && (win_off & (kBlockSize - 1)) == 0) ? kBlockSize : kPageSize;
+        /*
+         * The kernel can refuse a block of the heap for what it is used for (0xD401: some of it still mapped for a device, seen once in
+         * nine starts): another one then. The refused ones are kept until the end, so that memalign does not give them again.
+         */
+        void* refused[8];
+        int refusals = 0;
+        Result rc = 0;
+        for (;;) {
+            p.backing = memalign(align, len);
+            if (!p.backing) {
+                rc = refusals ? rc : REX_GM_ERR_NOMEM;
+                break;
+            }
+            memcpy(p.backing, src, len);
+            virtmemLock();
+            p.src = static_cast<uint8_t*>(virtmemFindCodeMemory(len + kBlockSize, 0));
+            if (p.src) p.src = reinterpret_cast<uint8_t*>(AlignUp(reinterpret_cast<size_t>(p.src), align));
+            rc = p.src ? svcMapProcessCodeMemory(Proc(), reinterpret_cast<u64>(p.src), reinterpret_cast<u64>(p.backing), len)
+                       : REX_GM_ERR_NOCODEVA;
+            virtmemUnlock();
+            if (R_SUCCEEDED(rc)) break;
+            refused[refusals++] = p.backing;
+            p.backing = nullptr;
+            if (refusals == 8) break;
+        }
+        for (int i = 0; i < refusals; i++) free(refused[i]);
+        s.second_refusals += refusals;
+        if (!p.backing) return failed(1, rc);
+        rc = svcSetProcessMemoryPermission(Proc(), reinterpret_cast<u64>(p.src), len, Perm_Rw);
+        if (R_FAILED(rc)) {
+            svcUnmapProcessCodeMemory(Proc(), reinterpret_cast<u64>(p.src), reinterpret_cast<u64>(p.backing), len);
+            free(p.backing);
+            return failed(2, rc);
+        }
+    }
+    const Result rc = svcMapProcessMemory(s.second + win_off, Proc(), reinterpret_cast<u64>(p.src), len);
+    if (R_FAILED(rc)) {
+        if (own) {
+            svcUnmapProcessCodeMemory(Proc(), reinterpret_cast<u64>(p.src), reinterpret_cast<u64>(p.backing), len);
+            free(p.backing);
+        }
+        return failed(own ? 4 : 3, rc);
+    }
+    s.second_parts.push_back(p);
+    return true;
+}
+
+/* A chunk in every view of the second window, its private stretches with memory of their own. */
+bool MapChunkSecond(State& s, const Chunk& c) {
+    for (const View& v : s.views) {
+        size_t lo, hi;
+        if (!Intersect(c.offset, c.length, v.offset, v.length, &lo, &hi)) continue;
+        size_t at = static_cast<size_t>(v.base - s.base) + (lo - v.offset);
+        const size_t end = at + (hi - lo);
+        uint8_t* src = static_cast<uint8_t*>(c.shadow) + (lo - c.offset);
+        while (at < end) {
+            size_t stop = end;
+            bool own = false;
+            for (const RexGmRange& r : s.private_ranges) {
+                if (at >= r.begin && at < r.end) {
+                    own = true;
+                    stop = std::min(end, r.end);
+                    break;
+                }
+                if (r.begin > at) stop = std::min(stop, r.begin);
+            }
+            if (!MapSecondPart(s, c, at, src, stop - at, own)) return false;
+            src += stop - at;
+            at = stop;
+        }
+    }
+    return true;
+}
+
+void UnmapSecond(State& s, size_t chunk, bool all) {
+    for (size_t i = 0; i < s.second_parts.size();) {
+        const State::SecondPart p = s.second_parts[i];
+        if (!all && p.chunk != chunk) {
+            i++;
+            continue;
+        }
+        svcUnmapProcessMemory(s.second + p.win_off, Proc(), reinterpret_cast<u64>(p.src), p.length);
+        if (p.backing) {
+            svcUnmapProcessCodeMemory(Proc(), reinterpret_cast<u64>(p.src), reinterpret_cast<u64>(p.backing), p.length);
+            free(p.backing);
+        }
+        s.second_parts[i] = s.second_parts.back();
+        s.second_parts.pop_back();
+    }
+}
+
+/* Whether [at, at + size) is free address space outside the kernel's own regions. */
+bool FreeAddresses(uint64_t at, uint64_t size) {
+    static const InfoType kRegions[][2] = {{InfoType_AliasRegionAddress, InfoType_AliasRegionSize},
+                                           {InfoType_HeapRegionAddress, InfoType_HeapRegionSize},
+                                           {InfoType_StackRegionAddress, InfoType_StackRegionSize}};
+    u64 a = 0, n = 0;
+    if (R_FAILED(svcGetInfo(&a, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0)) ||
+        R_FAILED(svcGetInfo(&n, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0)) || at < a || at + size > a + n)
+        return false;
+    for (const auto& r : kRegions) {
+        if (R_FAILED(svcGetInfo(&a, r[0], CUR_PROCESS_HANDLE, 0)) || R_FAILED(svcGetInfo(&n, r[1], CUR_PROCESS_HANDLE, 0)))
+            return false;
+        if (at < a + n && a < at + size) return false;
+    }
+    for (uint64_t p = at; p < at + size;) {
+        MemoryInfo info;
+        u32 page_info;
+        if (R_FAILED(svcQueryMemory(&info, &page_info, p)) || info.type != MemType_Unmapped) return false;
+        p = info.addr + info.size;
+    }
+    return true;
+}
+
+/*
+ * fnxf_xiii (2026-12-28): the kernel places the pages with the threads' local regions (eight threads a page) itself, at random in a
+ * region of 64 GB that nothing tells the address of. It knows no reservation: with the window in that region, a thread made later could
+ * get its page in the middle of the window, for good. What was to be mapped there was refused then (0xD401): one start in ten or so, with
+ * no split and no direct exports, or no start at all when it hit the shadows. This thread's own page is in that region too, so
+ * a place 64 GB away from it is out of it.
+ */
+bool AwayFromThreadPages(uint64_t at, uint64_t size) {
+    constexpr uint64_t kRegion = 0x1000000000ull;
+    const uint64_t own = reinterpret_cast<uint64_t>(armGetTls());
+    return at >= own + kRegion || at + size + kRegion <= own;
+}
+
 void ReleaseChunk(const Chunk& c) {
     svcUnmapProcessCodeMemory(Proc(), reinterpret_cast<u64>(c.shadow),
                               reinterpret_cast<u64>(c.backing), c.length);
@@ -410,7 +570,38 @@ uint8_t* RexGmInit(size_t size) {
     if (s.base) return s.base;
 
     virtmemLock();
-    s.base = static_cast<uint8_t*>(virtmemFindAslr(size, kBlockSize));
+    /*
+     * fnxf_xiii (2026-12-28, from fnxf_xiii_lr of 2026-12-12): the second argument of virtmemFindAslr is a guard, not an alignment: the window
+     * was never on a 2 MB boundary, its 2 MB chunks never lined up with their physical addresses, and the kernel used 4 KB pages for all of
+     * the game's memory. 2 MB more is asked for and the base rounded up. The view at 0xE0000000 maps 0x1000 further on (xmemory.cpp): it
+     * stays on 4 KB pages.
+     */
+    uintptr_t found = 0;
+    for (int i = 0; i < 400 && !(found && AwayFromThreadPages(found, size + kBlockSize)); i++)
+        found = reinterpret_cast<uintptr_t>(virtmemFindAslr(size + kBlockSize, kBlockSize));
+    if (found) s.base = reinterpret_cast<uint8_t*>(AlignUp(found, kBlockSize));
+    /*
+     * fnxf_xiii (2026-12-31): the store routines (rex/ppc/split.h) take the bit out of an address for the first window's: it is clear in
+     * the window's own addresses always. With a second window wanted, a place whose partner (the bit set) is free too: found at three of
+     * four random places on the console. Without one there is no second window.
+     */
+    if (s.base && g_second_bit) {
+        const uint64_t bit = uint64_t(1) << g_second_bit;
+        uint64_t at = reinterpret_cast<uint64_t>(s.base);
+        s.base = nullptr;
+        for (int i = 0; i < 400; i++) {
+            if (i) at = AlignUp(reinterpret_cast<uint64_t>(virtmemFindAslr(size + kBlockSize, kBlockSize)), kBlockSize);
+            if (!at || (at & bit) || ((at + size) & bit) || !AwayFromThreadPages(at, size)) continue;
+            if (!s.base) s.base = reinterpret_cast<uint8_t*>(at);
+            if (!g_second_wanted) break;
+            if (!AwayFromThreadPages(at | bit, size) || !FreeAddresses(at | bit, size)) continue;
+            s.second_reservation = virtmemAddReservation(reinterpret_cast<void*>(at | bit), size);
+            if (!s.second_reservation) break;
+            s.base = reinterpret_cast<uint8_t*>(at);
+            s.second = reinterpret_cast<uint8_t*>(at | bit);
+            break;
+        }
+    }
     if (s.base) s.reservation = virtmemAddReservation(s.base, size);
     virtmemUnlock();
 
@@ -425,7 +616,8 @@ uint8_t* RexGmInit(size_t size) {
      * chunk is committed). The 39-bit address space has it; without it the shadows are placed as before.
      */
     virtmemLock();
-    s.shadow_base = static_cast<uint8_t*>(virtmemFindCodeMemory(size, kBlockSize));
+    for (int i = 0; i < 400 && !(s.shadow_base && AwayFromThreadPages(reinterpret_cast<uint64_t>(s.shadow_base), size)); i++)
+        s.shadow_base = static_cast<uint8_t*>(virtmemFindCodeMemory(size, kBlockSize));
     if (s.shadow_base) s.shadow_reservation = virtmemAddReservation(s.shadow_base, size);
     virtmemUnlock();
     if (!s.shadow_reservation) s.shadow_base = nullptr;
@@ -438,6 +630,9 @@ void RexGmShutdown(void) {
     State& s = S();
     std::lock_guard<std::mutex> lock(s.mutex);
 
+    g_second_fast.store(nullptr, std::memory_order_release);  /* fnxf_xiii (2026-12-27) */
+    UnmapSecond(s, 0, true);
+    s.second_open = false;
     for (auto& kv : s.chunks) {
         UnmapChunkFromViews(s, kv.second);
         ReleaseChunk(kv.second);
@@ -454,6 +649,13 @@ void RexGmShutdown(void) {
         virtmemUnlock();
         s.reservation = nullptr;
     }
+    if (s.second_reservation) {  /* fnxf_xiii (2026-12-27) */
+        virtmemLock();
+        virtmemRemoveReservation(s.second_reservation);
+        virtmemUnlock();
+        s.second_reservation = nullptr;
+    }
+    s.second = nullptr;
     if (s.shadow_reservation) {  /* fnxf_xiii (2026-10-30) */
         virtmemLock();
         virtmemRemoveReservation(s.shadow_reservation);
@@ -649,6 +851,16 @@ bool RexGmCommit(size_t offset, size_t length, RexGmAccess access) {
         const Chunk c{cur, sz, backing, shadow};
         s.chunks[cur] = c;
         s.committed += sz;
+        /* fnxf_xiii (2026-12-27): a second window that lacks memory the first one has would fault: the commit fails then. */
+        if (s.second_open && !MapChunkSecond(s, c)) {
+            const uint32_t why = s.last_result;
+            UnmapSecond(s, c.offset, false);
+            s.committed -= sz;
+            s.chunks.erase(cur);
+            ReleaseChunk(c);
+            s.last_result = why;
+            return false;
+        }
         if (EagerViews()) {
             /* fnxf_xiii: no faults to map it later (EagerViews): into every view that covers it, now. */
             for (size_t vi = 0; vi < s.views.size(); vi++) {
@@ -711,6 +923,7 @@ bool RexGmDecommit(size_t offset, size_t length) {
                 continue;
             }
             UnmapChunkFromViews(s, c);
+            if (s.second_open) UnmapSecond(s, c.offset, false);  /* fnxf_xiii (2026-12-27) */
             ReleaseChunk(c);
             s.committed -= c.length;
             it = s.chunks.erase(it);
@@ -1022,6 +1235,56 @@ bool RexGmPin(size_t offset, size_t length, bool pin) {
     apply(s.pin_protected, false);
     apply(s.pin_unmapped, true);
     return true;
+}
+
+/* fnxf_xiii (2026-12-27): guest_memory_switch.h. */
+void RexGmWantSecondWindow(unsigned bit, bool second) {
+    g_second_bit = bit;
+    g_second_wanted = second;
+}
+
+uint8_t* RexGmSecondBase(void) { return g_second_fast.load(std::memory_order_acquire); }
+
+uint8_t* RexGmOpenSecondWindow(const RexGmRange* ranges, size_t count) {
+    State& s = S();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (!s.base || !s.second) return nullptr;
+    if (s.second_open) return s.second;
+    s.private_ranges.assign(ranges, ranges + count);
+    for (const auto& kv : s.chunks) {
+        if (!MapChunkSecond(s, kv.second)) {
+            const uint32_t why = s.last_result;
+            UnmapSecond(s, 0, true);
+            s.last_result = why;
+            return nullptr;
+        }
+    }
+    s.second_open = true;
+    g_second_fast.store(s.second, std::memory_order_release);
+    return s.second;
+}
+
+void RexGmSecondReport(char* out, size_t size) {
+    State& s = S();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    MemoryInfo info = {};
+    u32 page_info = 0;
+    if (s.second && s.second_step) svcQueryMemory(&info, &page_info, reinterpret_cast<u64>(s.second) + s.second_at);
+    snprintf(out, size, "place %p, blocks refused %d, failed step %d at +0x%zX length 0x%zX (there now: type 0x%X, attributes 0x%X, 0x%llX+0x%llX)",
+             static_cast<void*>(s.second), s.second_refusals, s.second_step, s.second_at, s.second_length, unsigned(info.type),
+             unsigned(info.attr), (unsigned long long)info.addr, (unsigned long long)info.size);
+}
+
+size_t RexGmPrivateParts(RexGmRange* out, size_t max) {
+    State& s = S();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    size_t n = 0;
+    for (const auto& p : s.second_parts) {
+        if (!p.backing) continue;
+        if (n < max) out[n] = {p.win_off, p.win_off + p.length};
+        n++;
+    }
+    return n;
 }
 
 bool RexGmIsPinned(uint64_t window_address) {

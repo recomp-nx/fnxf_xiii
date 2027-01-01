@@ -12,6 +12,7 @@
 // after a save's load (main state STATE_LOAD_END), a DistanceCinema created during the event's end holds the present at
 // black until the zone reaches STATE_FIELD_IDLE (3 s at most); the game runs as before.
 #include <rex/cvar.h>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include <rex/hook.h>
 #include <rex/logging.h>
 
@@ -56,7 +57,8 @@ std::atomic<uint32_t> g_held{0};  // frames shown black
 }  // namespace
 
 extern "C" REX_FUNC(sub_82463578) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_fix_load_fade);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_fix_load_fade)); });
   if (on && std::strcmp(StateName(base, kMainStateNames, ctx.r5.u32), "STATE_LOAD_END") == 0) {
     std::lock_guard lock(g_mutex);
     g_armed = true;
@@ -66,7 +68,8 @@ extern "C" REX_FUNC(sub_82463578) {
 }
 
 extern "C" REX_FUNC(sub_82448EC8) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_fix_load_fade);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_fix_load_fade)); });
   if (on) {
     const char *to = StateName(base, kZoneStateNames, ctx.r5.u32);
     const char *from = StateName(base, kZoneStateNames, ctx.r6.u32);
@@ -82,7 +85,8 @@ extern "C" REX_FUNC(sub_82448EC8) {
 }
 
 extern "C" REX_FUNC(sub_82618DC8) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_fix_load_fade);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_fix_load_fade)); });
   bool check = false;
   if (on) {
     std::lock_guard lock(g_mutex);

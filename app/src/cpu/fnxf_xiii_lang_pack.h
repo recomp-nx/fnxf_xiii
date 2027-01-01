@@ -32,6 +32,12 @@ struct LangPack {
 // The pack chosen by fnxf_xiii_lang, or null (none chosen, or it could not be read: logged). Loaded at the first call.
 const LangPack *GetLangPack();
 
+// fnxf_xiii (2026-12-02): the pack out of memory; the next GetLangPack reads it again. For the app's start
+// (fnxf_xiii_app.h): the boot menu and the shader pre-pass's screen read the pack for their text before the common
+// pool exists, and its ~3,400 blocks then lay among what the pre-pass built and freed (session 145). Called when
+// nothing holds a pointer into the pack (PortText's, Find's): those two screens are over, the game has not begun.
+void CloseLangPack();
+
 // The packs in sdmc:/switch/fnxf_xiii/lang (each zip's language.ini only; no files), by name. For the boot menu.
 std::vector<LangPack> ListLangPacks();
 

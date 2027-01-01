@@ -274,6 +274,8 @@ namespace
         uint64_t lastDump = 0;
         uint64_t stallStart = 0;
         uint64_t lastHitchReport = 0;
+        const uint64_t begin = armGetSystemTick();
+        bool bootDumped = false;
 
         while (true)
         {
@@ -281,7 +283,15 @@ namespace
 
             const uint64_t lastFrame = g_lastFrameTick.load(std::memory_order_acquire);
             if (lastFrame == 0)
-                continue; // No frame yet (boot).
+            {
+                // No frame yet (boot). None after a minute: a start that hangs (seen once, 2026-12-28), one dump.
+                if (!bootDumped && armGetSystemTick() - begin >= armNsToTicks(60'000'000'000ull))
+                {
+                    bootDumped = true;
+                    Dump(0, 1, armGetSystemTick(), begin);
+                }
+                continue;
+            }
 
             const uint64_t now = armGetSystemTick();
 

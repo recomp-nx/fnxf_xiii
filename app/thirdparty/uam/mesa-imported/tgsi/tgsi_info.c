@@ -136,6 +136,7 @@ tgsi_opcode_infer_type(enum tgsi_opcode opcode)
    case TGSI_OPCODE_F2U:
    case TGSI_OPCODE_UDIV:
    case TGSI_OPCODE_UMAD:
+   case TGSI_OPCODE_H2OP: /* fnxf_xiii (2026-12-11): ultimate base uam patch 15 */
    case TGSI_OPCODE_UMAX:
    case TGSI_OPCODE_UMIN:
    case TGSI_OPCODE_UMOD:

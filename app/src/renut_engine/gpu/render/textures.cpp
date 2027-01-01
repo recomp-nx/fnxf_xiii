@@ -2,6 +2,7 @@
  * @file    gpu/render/textures.cpp
  */
 #include "renut_engine/gpu/render/textures.h"
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include "renut_engine/frame_timing.h"  // fnxf_xiii (2026-11-05, fnxf_xiii_diag_vsync_timing: the bookkeeping by part)
 
@@ -786,7 +787,8 @@ void Retire(HostTexture &t);  // further down
 }  // namespace
 
 bool ParkOn() {
-  static const bool on = !REXCVAR_GET(fnxf_xiii_diag_no_texture_park);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(!REXCVAR_GET(fnxf_xiii_diag_no_texture_park)); });
   return on;
 }
 
@@ -809,6 +811,8 @@ void DropParkedLocked() {
 
 // 't' leaves its address (the slot is empty after). Requires Parkable(*t).
 void ParkLocked(u32 va, std::unique_ptr<HostTexture> &slot) {
+  slot->plain.Forget();
+  ++g_texture_objects;
   ++g_texture_epoch;  // as Retire does: bound sets made with it are made again
   ParkedTexture p;
   p.va = va;
@@ -851,6 +855,7 @@ bool TakeParkedLocked(u32 va, std::unique_ptr<HostTexture> &slot, const u32 desc
       slot.reset();
     }
     slot = std::move(back);
+    ++g_texture_objects;
     ++g_texture_epoch;
     ++g_texburst.restored;
     g_texburst.restored_bytes += bytes;
@@ -1011,7 +1016,8 @@ bool UploadUntimed(HostTexture &t, const TextureFetch &fetch, bool defer_read) {
   // memexport untile kernel takes: PlanExportUntile's) has its larger levels untiled on the GPU: the CPU copies their
   // tiled storage (a straight copy, about a quarter of the untile's time) and stream_convert_cs untiles and swaps it.
   // Run 8b92fd2c: CPU untiling was 35-48 ms of each burst's 36-69 ms of uploads. Read at record time, as before.
-  static const bool cpu_untile = REXCVAR_GET(fnxf_xiii_diag_cpu_untile);
+  static std::atomic<int8_t> cpu_untile_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool cpu_untile = rex::OnceFlag(cpu_untile_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_cpu_untile)); });
   const TextureFormatInfo &tinfo = t.info;
   const bool gpu_untile = !cpu_untile && IsDeko3D() && !picture && !defer_read && fetch.Tiled() && !is_3d_data &&
                           !fetch.Stacked() &&
@@ -1216,6 +1222,10 @@ uint32_t ExtraLevels(RenderScale scale) {
 bool Create(HostTexture &t, const TextureFetch &fetch, bool render_target,
             plume::RenderFormat rt_format, bool swap_red_blue = false, RenderScale scale = {},
             bool host_levels = false) {
+  static uint64_t serials = 0;
+  t.serial = ++serials;
+  t.plain.Forget();
+  ++g_texture_objects;
   ++g_texture_epoch;  // fnxf_xiii (CPU proposal 2)
   u32 width, height, depth;
   fetch.Size(width, height, depth);
@@ -1338,6 +1348,8 @@ void MaskedDesc(const TextureFetch &fetch, u32 out[6]) {
 }
 
 void Retire(HostTexture &t) {
+  t.plain.Forget();
+  ++g_texture_objects;
   ++g_texture_epoch;  // fnxf_xiii (CPU proposal 2)
   DepthHandOverForgetLocked(t);  // fnxf_xiii (2026-10-19, fnxf_xiii_deko3d_depth_handover)
   if (t.slot != UINT32_MAX && t.slot != kInvalidDescriptor)
@@ -1531,6 +1543,7 @@ void CopyCompositeLocked(HostTexture &t, CompositePart *parts, uint32_t count) {
   }
   t.composite_copied = key;
   t.resolve_signature = 0;
+  ++g_texture_objects;
   ++g_texture_epoch;
   static uint32_t logged = 0;
   if (REXCVAR_GET(fnxf_xiii_diag_log) && logged++ < 40)
@@ -1659,6 +1672,7 @@ HostTexture *ResolveTarget(u32 texture_va, plume::RenderFormat format, RenderSca
       }
       aside.push_back(std::move(slot));
     }
+    ++g_texture_objects;
     ++g_texture_epoch;
   }
   if (slot && (!slot->render_target || std::memcmp(slot->desc, desc, sizeof(desc)) != 0 ||
@@ -1684,11 +1698,15 @@ HostTexture *ResolveTarget(u32 texture_va, plume::RenderFormat format, RenderSca
       cmd->discardTexture(slot->texture.get());
     }
   }
+  g_texture_objects += !slot->gpu_written;
+  slot->plain.Forget();
   slot->gpu_written = true;
   slot->uploaded = true;
   slot->used_frame = g_frame;
   HostTexture *&entry = g_resolve_targets[fetch.BasePage()];
   if (entry != slot.get()) {
+    if (!entry)
+      ++g_plain_epoch, ++g_texture_objects, ++g_plain_generation;
     entry = slot.get();
     ++g_texture_epoch;  // fnxf_xiii (2026-10-19, render-thread proposal 3): ResolvedAlias's answer changes
   }
@@ -1740,7 +1758,8 @@ void ApplyUnlocksLocked() {
 // skipped (only the start of its memory changed since its last upload: other data moving in). Keeps the hash of the
 // last 64 KB of each such picture at its uploads.
 bool KeepLoadingPictureLocked(HostTexture &t, const TextureFetch &fetch) {
-  static const bool on = REXCVAR_GET(fnxf_xiii_loading_picture_guard);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_loading_picture_guard)); });
   if (!on || t.width != 1280 || t.height != 720 || t.mip_levels != 1 || fetch.Tiled() ||
       fetch.Format() != GpuTextureFormat::FmtDXT1)
     return false;
@@ -1920,9 +1939,24 @@ void EvictColdTexturesLocked(uint64_t reserve) {
 
 uint64_t g_texture_frame = 1;  // fnxf_xiii (2026-10-19): g_frame, read inline by TextureFrameLocked
 
+// fnxf_xiii (2026-12-27): what can give a texture made from guest memory another binding: a resolve's destination at an address that had
+// none (one whose memory has any is never a plain one: ResolveInRangeLocked) (g_texture_epoch also counts every texture made and every hand-over of a target).
+uint64_t g_plain_epoch = 1;
+uint64_t g_texture_objects = 1;
+std::vector<HostTexture *> g_plain_textures;
+uint64_t g_plain_generation = 1;
+void PlainListed::Drop(bool changed) {
+  g_plain_generation += changed;
+  HostTexture *const last = g_plain_textures.back();
+  g_plain_textures[at - 1] = last;
+  last->plain.at = at;
+  g_plain_textures.pop_back();
+  at = 0;
+}
 uint64_t g_texture_epoch = 1;  // fnxf_xiii (2026-10-19, CPU proposal 2)
 uint64_t g_depth_epoch = 1;    // fnxf_xiii (2026-10-19, render-thread proposal 3)
 
+void LookAtTexturesAgainLocked() { g_texture_frame = ++g_frame; }  // fnxf_xiii (2027-01-01): SceneBeginsLocked (draw.cpp)
 void AdvanceTextureFrameLocked() {
   TexBurstReportLocked(g_frame);  // fnxf_xiii (2026-11-05): the frame just ended
   ++g_frame;
@@ -2027,7 +2061,8 @@ void NoteGpuWriteLayoutLocked(plume::RenderTextureLayout layout) {
 }
 
 void VertexTextureBarrierLocked() {
-  static const bool on = REXCVAR_GET(fnxf_xiii_deko3d_vertex_texture_barrier);
+  static std::atomic<int8_t> on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool on = rex::OnceFlag(on_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_deko3d_vertex_texture_barrier)); });
   if (!on || !IsDeko3D() || g_gpu_writes_since_vertex_barrier == 0)
     return;
   plume::RenderCommandList *cmd = Video::CommandListLocked();
@@ -2040,9 +2075,11 @@ void VertexTextureBarrierLocked() {
   g_gpu_writes_since_vertex_barrier = 0;
 }
 
+extern uint64_t g_layout_changes;  // surfaces.cpp
 void TransitionTextureLocked(HostTexture *texture, plume::RenderTextureLayout layout) {
   if (!texture || !texture->texture || texture->layout == layout)
     return;
+  ++g_layout_changes;
   NoteGpuWriteLayoutLocked(layout);  // fnxf_xiii (2026-11-16, fnxf_xiii_deko3d_vertex_texture_barrier)
   if (IsDeko3D() && fnxf_xiii::renut_gpu::Deko3DBarrierLeanOn() && ReadOnlyLayout(texture->layout) &&
       ReadOnlyLayout(layout)) {
@@ -2190,6 +2227,18 @@ void DumpTextureLocked(u32 texture_va, const TextureFetch &fetch, const std::str
                                                                             : before);
 }
 
+extern bool g_output_phase;  // graphics_options.cpp (fnxf_xiii 2026-12-21: the output phase trace below)
+bool ResolveInRangeLocked(u32 first_page, u32 bytes) {
+  const u32 last = first_page + (bytes ? (bytes - 1) / 4096 : 0);
+  for (const auto &[page, dest] : g_resolve_targets)
+    if (page >= first_page && page <= last)
+      return true;
+  for (const auto &[page, dest] : g_depth_words)
+    if (page >= first_page && page <= last)
+      return true;
+  return false;
+}
+HostTexture *TextureAtLocked(u32 texture_va) { return TextureSlot(texture_va).get(); }  // fnxf_xiii (2026-12-27): textures.h
 TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetch, BindEffects *fx) {
   // fnxf_xiii (2026-11-06, [texburst]): every bind timed (with the frame timing diagnostic), split by whether it made a
   // host texture: run a267c133's area entry had 25.8 ms of texture time on the render thread, 13.6 of it uploads, 1.8
@@ -2252,7 +2301,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
     if (!SameData(desc, device_desc)) {
       static uint32_t logged = 0;
       if (logged++ < 16)
-        RGPU_INFO("[flash] frame {}: texture {:08X} bound by the device's fetch constant: its header describes other "
+        RGPU_INFO_IF(log_flash, "[flash] frame {}: texture {:08X} bound by the device's fetch constant: its header describes other "
                   "data (desc {:08X} {:08X} {:08X} vs the device's {:08X} {:08X} {:08X})",
                   g_frame, texture_va, desc[1], desc[2], desc[5], device_desc[1], device_desc[2], device_desc[5]);
       fetch = device_fetch;
@@ -2275,7 +2324,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
         if (differ & 0x29u) {
           static uint32_t logged = 0;
           if (logged++ < 16)
-            RGPU_INFO("[flash] frame {}: texture {:08X} sampled through the device's fetch constant{}: its header (same "
+            RGPU_INFO_IF(log_flash, "[flash] frame {}: texture {:08X} sampled through the device's fetch constant{}: its header (same "
                       "data) is stale: dword0 {:08X}/{:08X} dword3 {:08X}/{:08X} dword5 {:08X}/{:08X} (header/device)",
                       g_frame, texture_va, fnxf_xiii::renut_gpu::DeviceSwizzleOn() ? "" : " NOT (key off)", desc[0],
                       device_desc[0], desc[3], device_desc[3], desc[5], device_desc[5]);
@@ -2329,7 +2378,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
     if (slot->gpu_written) {
       static uint32_t logged = 0;
       if (logged++ < 64)
-        RGPU_WARN("[flash] frame {}: resolve destination {:08X} ({}x{} fmt {}) dropped for a fetch of other data "
+        RGPU_WARN_IF(log_flash, "[flash] frame {}: resolve destination {:08X} ({}x{} fmt {}) dropped for a fetch of other data "
                   "(desc {:08X} {:08X} {:08X} {:08X} {:08X} {:08X} -> {:08X} {:08X} {:08X} {:08X} {:08X} {:08X})",
                   g_frame, texture_va, slot->width, slot->height, u32(slot->guest_format), slot->desc[0],
                   slot->desc[1], slot->desc[2], slot->desc[3], slot->desc[4], slot->desc[5], desc[0], desc[1], desc[2],
@@ -2371,7 +2420,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
         static uint32_t logged = 0;
         const HostTexture &r = *it->second;
         if (logged++ < 64)
-          RGPU_WARN("[flash] frame {}: texture {:08X} (format {}) made from guest memory over resolve destination "
+          RGPU_WARN_IF(log_flash, "[flash] frame {}: texture {:08X} (format {}) made from guest memory over resolve destination "
                     "{:08X} ({}x{} format {}; desc {:08X} {:08X} {:08X} vs {:08X} {:08X} {:08X})",
                     g_frame, texture_va, u32(fetch.Format()), r.guest_va, r.width, r.height, u32(r.guest_format),
                     r.desc[1], r.desc[2], r.desc[5], desc[1], desc[2], desc[5]);
@@ -2524,7 +2573,8 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
         // 2914-2915 were then uploaded again from guest memory at 2916 in 79 ms, every one with the content its address
         // had held before. Only when every level with pending results was made from a window (PlanExportUntile's
         // 'complete', no fallback): a level read from guest memory before the results came could be stale.
-        static const bool adopt_on = !REXCVAR_GET(fnxf_xiii_diag_no_export_adopt);
+        static std::atomic<int8_t> adopt_on_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+        const bool adopt_on = rex::OnceFlag(adopt_on_once_, [&] { return bool(!REXCVAR_GET(fnxf_xiii_diag_no_export_adopt)); });
         if (adopt_on && t.export_adopt && t.uploaded && t.content_hash == 0 && hash) {
           t.export_adopt = false;
           t.content_hash = hash;
@@ -2584,7 +2634,7 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
     if (!t.gpu_written && !t.uploaded) {
       static uint32_t logged = 0;
       if (logged++ < 32)
-        RGPU_WARN("[flash] frame {}: texture {:08X} ({}x{} format {}{}) sampled with nothing written to it (the "
+        RGPU_WARN_IF(log_flash, "[flash] frame {}: texture {:08X} ({}x{} format {}{}) sampled with nothing written to it (the "
                   "upload from guest memory failed)",
                   g_frame, texture_va, t.width, t.height, u32(fetch.Format()), fetch.Tiled() ? ", tiled" : "");
     }
@@ -2701,6 +2751,8 @@ HostTexture *GetDepthResolveTextureLocked(u32 texture_va, RenderScale scale,
   }
   HostTexture *&words_entry = g_depth_words[fetch.BasePage()];
   if (words_entry != t) {
+    if (!words_entry)
+      ++g_plain_epoch, ++g_texture_objects, ++g_plain_generation;
     words_entry = t;
     ++g_texture_epoch;  // fnxf_xiii (2026-10-19, render-thread proposal 3): DepthWordsSource's answer changes
   }
@@ -2906,7 +2958,8 @@ void MakeResolveMipsLocked(HostTexture *texture, const plume::RenderRect &rect);
 uint32_t PendingMipsLocked() { return g_mips_pending; }
 
 void UpdateResolveMipsLocked(HostTexture *texture, const plume::RenderRect &rect) {
-  static const bool lazy = REXCVAR_GET(fnxf_xiii_lazy_resolve_mips);
+  static std::atomic<int8_t> lazy_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+  const bool lazy = rex::OnceFlag(lazy_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_lazy_resolve_mips)); });
   if (!texture || !texture->extra_levels)
     return;
   if (!lazy || !IsDeko3D()) {
@@ -3049,7 +3102,8 @@ void MakeResolveMipsLocked(HostTexture *texture, const plume::RenderRect &rect) 
       std::string list;
       for (const auto &[wh, c] : sizes)
         list += fmt::format(" {}x{}: {:.1f}", wh.first, wh.second, double(c) / double(frames));
-      static const bool report = REXCVAR_GET(renut_gpu_profile) > 0.0;
+      static std::atomic<int8_t> report_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+      const bool report = rex::OnceFlag(report_once_, [&] { return bool(REXCVAR_GET(renut_gpu_profile) > 0.0); });
       if (report)
         RGPU_INFO("[mips] {:.1f} level chains a frame ({:.1f} levels), by texture size:{}",
                   double(calls) / double(frames), double(levels_made) / double(frames), list);

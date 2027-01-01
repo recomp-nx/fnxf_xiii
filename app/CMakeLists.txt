@@ -49,8 +49,24 @@ if(FNXF_XIII_LTO)
     # with each function too): no fused multiply-add (the guest's float results), no outline atomics.
     add_link_options(-flto=auto ${FNXF_XIII_OPT_FLAG} -fipa-pta -ffp-contract=off -fno-strict-aliasing
                      -mno-outline-atomics)
+    # fnxf_xiii (2026-12-30, from mf2_nx): GCC 15's incremental LTO (devkitA64 is GCC 16.1). The link's
+    # code generation (LTRANS) results are cached per partition in <build folder>/lto-cache, a folder that must exist
+    # (made here, at configure time); a partition the next link produces again is taken from the cache instead of
+    # being compiled. The whole-program analysis (WPA, one thread, with -fipa-pta) still runs at every link.
+    # -flto-partition=cache: GCC's partitioning made for the cache (related symbols kept together, so a small change
+    # touches few partitions); the default is "balanced". -flto-incremental-cache-size: entries (one a partition)
+    # after which the oldest are pruned.
+    # Several links may share the cache (GCC locks it). FNXF_XIII_LTO_INCREMENTAL=OFF: the links as before.
+    # (2027-01-01) The size must be more than the partitions of one link: with 512 and some more of them the first ones were thrown out before the
+    # link's last step read them ("cannot find ltrans0000.ltrans.o").
+    option(FNXF_XIII_LTO_INCREMENTAL "With FNXF_XIII_LTO: cache the link's code generation per partition (GCC -flto-incremental)" ON)
+    if(FNXF_XIII_LTO_INCREMENTAL)
+        set(FNXF_XIII_LTO_CACHE "${CMAKE_BINARY_DIR}/lto-cache")
+        file(MAKE_DIRECTORY "${FNXF_XIII_LTO_CACHE}")
+        add_link_options("-flto-incremental=${FNXF_XIII_LTO_CACHE}" -flto-incremental-cache-size=8192 -flto-partition=cache)
+    endif()
 endif()
-message(STATUS "fnxf_xiii: optimisation ${FNXF_XIII_OPT_FLAG}, link-time optimisation ${FNXF_XIII_LTO}")
+message(STATUS "fnxf_xiii: optimisation ${FNXF_XIII_OPT_FLAG}, link-time optimisation ${FNXF_XIII_LTO} (incremental: ${FNXF_XIII_LTO_INCREMENTAL})")
 
 # fnxf_xiii (2026-10-21): profile-guided optimisation (src/pgo_switch.h). FNXF_XIII_PGO=generate: every target (set before the SDK is added, so its targets too) compiled
 # and linked with -fprofile-generate (the counts go to /switch/fnxf_xiii/pgo on the SD card); FNXF_XIII_PGO=use: with
@@ -74,6 +90,20 @@ endif()
 # The release cannot number them too: GCC crashes at -fprofile-use on a file with a C++ thunk when it does
 # (read_thunk_profile; threading_posix.cpp, "internal compiler error: Segmentation fault").
 set(FNXF_XIII_PGO_ID --param=profile-func-internal-id=1 -ftest-coverage)
+# fnxf_xiii (2027-01-01, from FNXF XIII-2): the split (NOTES.md): the drawing half of a frame on a thread of its own with its own copy of the
+# game's memory (sdk rex/ppc/split.h, tools/split_stores.py, src/cpu/fnxf_xiii_split.cpp).
+if(REXGLUE_PLATFORM_SWITCH)
+    add_compile_definitions(REX_SPLIT=1)
+endif()
+# fnxf_xiii (2026-12-23, from FNXF XIII-LR): app/indirect_census_on.txt: a diagnostic build, every indirect call of the game
+# reports its target (tools/indirect_calls.py, cpu/fnxf_xiii_indirect_census.cpp). app/cold_traps_off.txt: the trap helper as
+# the generator writes it (tools/pch_cold_traps.py).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/indirect_census_on.txt")
+    add_compile_definitions(REX_INDIRECT_CENSUS_ON=1)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cold_traps_off.txt")
+    add_compile_definitions(REX_TRAP_ATTR=)
+endif()
 if(FNXF_XIII_PGO STREQUAL "generate")
     # 2026-10-22: no value profiling (-fno-profile-values): its indirect-call profiler in devkitA64's prebuilt libgcov
     # reads its thread-local through TPIDR_EL0, which Horizon does not set for homebrew (libnx's TLS is behind
@@ -127,11 +157,24 @@ set(FNXF_XIII_SOURCES
     src/cpu/fnxf_xiii_native_zlib.cpp
     src/cpu/fnxf_xiii_native_crt.cpp
     src/cpu/fnxf_xiii_native_vmath.cpp
+    src/cpu/fnxf_xiii_state_record.cpp  # fnxf_xiii (2027-01-01): the record of Direct3D's state
+    src/cpu/fnxf_xiii_split.cpp  # fnxf_xiii (2027-01-01): the drawing half of a frame on a thread of its own
+    src/cpu/fnxf_xiii_native_draw_state.cpp  # fnxf_xiii (2027-01-01): the engine's per-draw state calls as native code
+    src/cpu/fnxf_xiii_native_device.cpp  # fnxf_xiii (2027-01-01): Direct3D's state setters as native code
+    src/cpu/fnxf_xiii_native_anim.cpp  # fnxf_xiii (2027-01-01): two functions of the animation
     src/cpu/fnxf_xiii_native_audio.cpp
     src/cpu/fnxf_xiii_sync_diag.cpp  # fnxf_xiii (2026-10-25): fnxf_xiii_diag_sync_waits
     src/cpu/fnxf_xiii_job_diag.cpp  # fnxf_xiii (2026-10-25): fnxf_xiii_diag_jobs
     src/cpu/fnxf_xiii_native_locks.cpp  # fnxf_xiii (2026-10-25): fnxf_xiii_native_game_locks
     src/cpu/fnxf_xiii_native_vector.cpp  # fnxf_xiii (2026-11-05): fnxf_xiii_native_vector, the byte-vector fill-insert
+    src/cpu/fnxf_xiii_native_memcpy.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_memcpy, the audio XMemCpy-style copy
+    src/cpu/fnxf_xiii_native_effect_tracks.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_effect_tracks
+    src/cpu/fnxf_xiii_native_gain.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_gain, the audio mixer's per-channel gain
+    src/cpu/fnxf_xiii_indirect_census.cpp  # fnxf_xiii (2026-12-23): fnxf_xiii_diag_indirect_census (a build with app/indirect_census_on.txt)
+    src/cpu/fnxf_xiii_native_pan.cpp  # fnxf_xiii (2026-12-21): fnxf_xiii_native_pan, the audio mixer's six-channel mix
+    src/cpu/fnxf_xiii_native_reverb.cpp  # fnxf_xiii (2027-01-01): the audio mixer's reverb
+    src/cpu/fnxf_xiii_native_transforms.cpp  # fnxf_xiii (2027-01-01): an object's place in the world
+    src/cpu/fnxf_xiii_native_tree.cpp  # fnxf_xiii (2027-01-01): the physics' tree of boxes
     src/cpu/fnxf_xiii_mover_diag.cpp  # fnxf_xiii (2026-11-06): fnxf_xiii_diag_block_mover
     src/cpu/fnxf_xiii_parallel_memmove.cpp  # fnxf_xiii (2026-11-06): the game's large memmoves on 3 cores
     src/fnxf_xiii_romfs.cpp  # fnxf_xiii (2026-11-06): the port's own files in the NRO's romfs
@@ -271,6 +314,33 @@ if(FNXF_XIII_PORTABLE_FP)
     message(STATUS "fnxf_xiii: FNXF_XIII_PORTABLE_FP: the portable instruction helpers (diagnostic)")
 endif()
 
+# fnxf_xiii (2026-12-23, from FNXF XIII-LR): the prefetch rules in the generated code (tools/prefetch_ahead.py,
+# app/config/prefetch_ahead.txt, from the memtrace search on two Xenia recordings), compiled in with no run-time test.
+# OFF: the statements are nothing. FNXF_XIII_PREFETCH_AHEAD_L2: every rule's line into the L2 only.
+option(FNXF_XIII_PREFETCH_AHEAD "The prefetch rules in the generated code" ON)
+option(FNXF_XIII_PREFETCH_AHEAD_L2 "With FNXF_XIII_PREFETCH_AHEAD: every rule's line into the L2 only (a measurement)" OFF)
+# fnxf_xiii (2026-12-23, from FNXF XIII-LR): two run-time switches of the generated code fixed at compile time (each was a load
+# and a test at every site; tools/msr_fences.py, tools/guest_cas.py). Each option brings its run-time form back.
+option(FNXF_XIII_GUEST_ATOMIC_LOCK_SWITCH "Diagnostic: the run-time guest lock mode (fnxf_xiii_guest_atomic_lock); OFF: mode 0" OFF)
+option(FNXF_XIII_ATOMIC_LEGACY_BARRIER_SWITCH "Diagnostic: the run-time dmb after the guest's atomic pairs (g_rex_atomic_legacy_barrier)" OFF)
+foreach(_t fnxf_xiii fnxf_xiii_recomp)
+    if(TARGET ${_t} AND FNXF_XIII_GUEST_ATOMIC_LOCK_SWITCH)
+        target_compile_definitions(${_t} PRIVATE REX_GUEST_ATOMIC_LOCK_SWITCH=1)
+    endif()
+    if(TARGET ${_t} AND FNXF_XIII_ATOMIC_LEGACY_BARRIER_SWITCH)
+        target_compile_definitions(${_t} PRIVATE REX_ATOMIC_LEGACY_BARRIER_SWITCH=1)
+    endif()
+endforeach()
+foreach(_t fnxf_xiii fnxf_xiii_recomp)
+    if(TARGET ${_t} AND FNXF_XIII_PREFETCH_AHEAD)
+        target_compile_definitions(${_t} PRIVATE FNXF_XIII_PREFETCH_AHEAD=1)
+        if(FNXF_XIII_PREFETCH_AHEAD_L2)
+            target_compile_definitions(${_t} PRIVATE FNXF_XIII_PREFETCH_AHEAD_L2=1)
+        endif()
+    endif()
+endforeach()
+message(STATUS "fnxf_xiii: prefetch rules ${FNXF_XIII_PREFETCH_AHEAD} (L2 only: ${FNXF_XIII_PREFETCH_AHEAD_L2})")
+
 target_include_directories(fnxf_xiii PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${REXSDK_DIR}/src/core"
     "${REXSDK_DIR}/thirdparty/stb")  # fnxf_xiii (2026-10-25): stb_image for the language pack's glyphs
 # fnxf_xiii (2026-10-23): native zlib for the game's decompression (src/cpu/fnxf_xiii_native_zlib.cpp).
@@ -284,7 +354,7 @@ endforeach()
 
 # fnxf_xiii (2026-10-27): the NRO's icon, app/icon/icon.jpg (256x256 JPEG) when there is one (libnx's default
 # otherwise). It is Square Enix's artwork: never part of the published kit (tools/make_kit.py leaves it out). The
-# folder is a configure dependency, so an icon put there later is picked up (a changed one relinks: LINK_DEPENDS).
+# folder is a configure dependency, so an icon put there later is picked up (a changed one packs the NRO again).
 # fnxf_xiii (2026-11-08): app/icon/icon.png, when there is one, comes first: at build time scaled to 256x256 and saved as
 # a JPEG of at most 100 kB (102,400 bytes) (tools/make_icon.py: the highest quality that fits; the Python standard library only)
 # into the build folder; a changed PNG makes it again.
@@ -301,9 +371,7 @@ if(EXISTS "${FNXF_XIII_ICON_PNG}")
         DEPENDS "${FNXF_XIII_ICON_PNG}" "${FNXF_XIII_ICON_SCRIPT}"
         COMMENT "Making the NRO's icon from app/icon/icon.png"
         VERBATIM)
-    add_custom_target(fnxf_xiii_icon DEPENDS "${FNXF_XIII_ICON}")
-    add_dependencies(fnxf_xiii fnxf_xiii_icon)
-    set(FNXF_XIII_ICON_ARG ICON "${FNXF_XIII_ICON}")
+    set(FNXF_XIII_ICON_ARG ICON "${FNXF_XIII_ICON}")  # fnxf_xiii (2026-12-30): a dependency of the NRO's step, not of the link
 elseif(EXISTS "${FNXF_XIII_ICON}")
     set(FNXF_XIII_ICON_ARG ICON "${FNXF_XIII_ICON}")
 endif()
@@ -312,8 +380,8 @@ if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/icon")
 endif()
 # fnxf_xiii (2026-11-06): the port's own files in the NRO's romfs (src/fnxf_xiii_romfs.h): the repository's tex folder
 # as romfs:/tex, and Renut's own shaders' DKSH (made with uam at build time: gpu.cmake renut_host_shader) as
-# romfs:/shaders. Copied into a staging folder before each packaging; a changed or new file in tex relinks
-# (LINK_DEPENDS, the folder a configure dependency), a changed shader is compiled again (a dependency of the target).
+# romfs:/shaders. Copied into a staging folder before each packaging; a changed or new file in tex, or a
+# changed shader, packs the NRO again (the folder is a configure dependency).
 # Not game data: that never goes in the NRO (the game's shaders are translated and compiled on the console).
 set(FNXF_XIII_TEX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../tex")
 set(FNXF_XIII_ROMFS_DIR "${CMAKE_CURRENT_BINARY_DIR}/romfs")
@@ -325,7 +393,6 @@ if(IS_DIRECTORY "${FNXF_XIII_TEX_DIR}" OR FNXF_XIII_ROMFS_SHADER_FILES)
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${FNXF_XIII_ROMFS_DIR}")
     if(IS_DIRECTORY "${FNXF_XIII_TEX_DIR}")
         file(GLOB FNXF_XIII_TEX_FILES CONFIGURE_DEPENDS "${FNXF_XIII_TEX_DIR}/*")
-        set_property(TARGET fnxf_xiii APPEND PROPERTY LINK_DEPENDS ${FNXF_XIII_TEX_FILES})
         list(APPEND FNXF_XIII_ROMFS_STAGE
             COMMAND "${CMAKE_COMMAND}" -E copy_directory "${FNXF_XIII_TEX_DIR}" "${FNXF_XIII_ROMFS_DIR}/tex")
     endif()
@@ -336,15 +403,20 @@ if(IS_DIRECTORY "${FNXF_XIII_TEX_DIR}" OR FNXF_XIII_ROMFS_SHADER_FILES)
     else()
         message(STATUS "fnxf_xiii: no FNXF_XIII_UAM (the PC uam, build_switch.py): Renut's shaders are compiled on the console")
     endif()
-    add_custom_command(TARGET fnxf_xiii POST_BUILD ${FNXF_XIII_ROMFS_STAGE}
+    # fnxf_xiii (2026-12-30, from mf2_nx): staged in a step of its own (a stamp file), before the NRO's step and not after
+    # the link: a changed shader or tex file packs the NRO again with no link.
+    set(FNXF_XIII_ROMFS_STAMP "${CMAKE_CURRENT_BINARY_DIR}/romfs.stamp")
+    add_custom_command(OUTPUT "${FNXF_XIII_ROMFS_STAMP}" ${FNXF_XIII_ROMFS_STAGE}
+        COMMAND "${CMAKE_COMMAND}" -E touch "${FNXF_XIII_ROMFS_STAMP}"
+        DEPENDS ${FNXF_XIII_TEX_FILES} ${FNXF_XIII_ROMFS_SHADER_FILES}
         COMMENT "Staging the NRO's romfs (tex, shaders)"
         VERBATIM)
-    set(FNXF_XIII_ROMFS_ARG ROMFS "${FNXF_XIII_ROMFS_DIR}")
+    set(FNXF_XIII_ROMFS_ARG ROMFS "${FNXF_XIII_ROMFS_DIR}" ROMFS_DEPENDS "${FNXF_XIII_ROMFS_STAMP}")
 endif()
 rexglue_switch_add_nro(fnxf_xiii
     NAME "FNXF XIII"
     AUTHOR "recomp-nx"
-    VERSION "1.0.2"
+    VERSION "1.1.0"
     ${FNXF_XIII_ICON_ARG}
     ${FNXF_XIII_ROMFS_ARG})
 

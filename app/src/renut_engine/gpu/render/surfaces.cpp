@@ -2,6 +2,8 @@
  * @file    gpu/render/surfaces.cpp
  */
 #include "renut_engine/gpu/render/surfaces.h"
+#include <atomic>
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 
 #include <algorithm>
 #include <chrono>
@@ -80,7 +82,8 @@ uint64_t TargetKey(const d3d::SurfaceDesc &desc, bool depth, plume::RenderFormat
   return uint64_t(u32(desc.ColorInfo) & 0xFFF) | uint64_t(info & 0x3FFF) << 12 |
          uint64_t((info >> 16) & 3) << 26 | uint64_t(depth) << 28 |
          uint64_t(scale.code & 15) << 29 | uint64_t(u32(format)) << 33 |  // fnxf_xiii (2026-11-08): 4 bits (codes 8, 9)
-         uint64_t(scale.drs) << 62;  // fnxf_xiii (2026-11-07, dynamic resolution: another target)
+         uint64_t(scale.drs) << 62 |  // fnxf_xiii (2026-11-07, dynamic resolution: another target)
+         uint64_t(scale.sized & 0x1FFF) << 41;  // fnxf_xiii (2026-12-31, fnxf_xiii_drs_sized_targets: a level's own)
 }
 
 std::unordered_map<uint64_t, std::unique_ptr<HostSurface>> g_targets;
@@ -666,9 +669,12 @@ uint32_t SurfaceStencilSlotLocked(HostSurface *surface) {
   return slot;
 }
 
+// fnxf_xiii (2026-12-27, native_state.inl): how often a picture's layout changed (a draw binds its targets again then).
+uint64_t g_layout_changes = 0;
 void TransitionSurfaceLocked(HostSurface *surface, plume::RenderTextureLayout layout) {
   if (!surface || !surface->texture || surface->layout == layout)
     return;
+  ++g_layout_changes;
   NoteGpuWriteLayoutLocked(layout);  // fnxf_xiii (2026-11-16, fnxf_xiii_deko3d_vertex_texture_barrier)
   // fnxf_xiii (2026-10-19, fnxf_xiii_deko3d_barrier_lean): from one read layout to another: no barrier (textures.cpp).
   if (IsDeko3D() && fnxf_xiii::renut_gpu::Deko3DBarrierLeanOn() && ReadOnlyLayout(surface->layout) &&
@@ -763,6 +769,7 @@ void RetireDepthImageLocked(DepthImage &image) {
 void TransitionDepthImageLocked(DepthImage &image, plume::RenderTextureLayout layout) {
   if (!image.texture || image.layout == layout)
     return;
+  ++g_layout_changes;
   NoteGpuWriteLayoutLocked(layout);  // fnxf_xiii (2026-11-16, fnxf_xiii_deko3d_vertex_texture_barrier)
   if (IsDeko3D() && fnxf_xiii::renut_gpu::Deko3DBarrierLeanOn() && ReadOnlyLayout(image.layout) && ReadOnlyLayout(layout)) {
     image.layout = layout;
