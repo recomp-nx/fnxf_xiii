@@ -67,5 +67,13 @@ float DrsFillOfCode(uint32_t code);
 bool DrsSized();
 bool DrsShaderBit();
 RenderScale DrsDestScale(const RenderScale &target);
+// fnxf_xiii (2026-12-31, from fnxf_xiii_lr, fnxf_xiii_drs_sized_targets): the scene's targets themselves made at the size the frame
+// draws them (RenderScale::sized, 4096 at the full size: the scene's targets keep a mark of their own) instead of full-size
+// ones drawn from their top-left corner (RenderScale::drs). Every resolve from them is then of the whole target, so
+// the colour hand-over can leave it in the target's image. A level change looks the targets up again: another key,
+// other targets (what a target held from the frames before is not carried over at that frame).
+bool DrsSizedTargets();
+// The scale a scene target of 'resolution' gets this frame (with the dynamic flag, or sized as above).
+RenderScale DrsTargetScale(const RenderScale &resolution);
 
 }  // namespace renut::gpu

@@ -20,4 +20,10 @@ void MaybeReportMemory();
 // not fit one). 0 elsewhere. For the deko3d GPU memory budget (backend.cpp QueryGpuMemory) and the memory report.
 unsigned long long HeapRoomBytes();
 
+// fnxf_xiii (2026-12-02, diagnostic: what a shader pre-pass leaves in the heap): newlib's heap as it is now, into the
+// log as "[heapmap] <when>: ..." lines: its clusters of blocks, the blocks in use above the lowest cluster (their
+// first bytes, and where they were allocated when the small blocks are tracked: nx_shaders/thread_alloc.h
+// HeapSitesTrackSmall), and those tracked blocks by site. Nothing off the console.
+void LogHeapMap(const char *when);
+
 } // namespace renut::gpu

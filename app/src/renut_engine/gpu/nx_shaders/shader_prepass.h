@@ -39,6 +39,9 @@ struct PrepassProgress {
 
 struct PrepassConfig {
   std::string game_root;            // the game files (.bin, recursively)
+  // fnxf_xiii (2026-11-20): more folders scanned with them (the DLC packages; .bin, recursively), their files named
+  // in the store relative to game_root (../dlcs/<package>/white_...), so never the same as a game file's.
+  std::vector<std::string> extra_roots;
   std::string store_path;           // shader_store.h's file
   int threads = 3;
   std::vector<int> cores{0, 1, 2};  // thread i runs on cores[i % size]
@@ -50,9 +53,6 @@ struct PrepassConfig {
       compile;
   // fnxf_xiii (2026-11-08): the memory the calling thread's last compile took at most (bytes; null: not measured).
   std::function<uint64_t()> compile_peak;
-  // fnxf_xiii (2026-11-11): the memory now, as log lines (a full pre-pass after a new translation ran out of it at its
-  // compiles' first DKSH: std::bad_alloc; null: not logged).
-  std::function<void(const char *when)> memory_report;
   std::function<void(uint64_t key, const std::vector<uint8_t> &dksh)> store_dksh;
   // The shaders whose default variant the compile phase builds (null: all). With fnxf_xiii_gpu_bool_spec every draw of a
   // shader with bool constants specialises them, so its default variant is never used.
@@ -74,6 +74,15 @@ struct PrepassConfig {
   // lists hold plain variants only (a variant first met with FSR 3.1 on is recorded as its plain form), and a twin's
   // DKSH key is made from its plain form's key (variant_list.h MotionTwinKey).
   bool motion = false;
+  // fnxf_xiii (2026-11-19): with FSR 3.1 on every pipeline has constant 914's motion bit (render/pipeline.cpp: a draw
+  // without motion tests its motion word at run time), so only the motion twins are compiled and the plain forms are
+  // left alone (their keys are still made: a twin's key comes from its plain form's). Dynamic resolution needs no
+  // forms of its own: its textures are made at the drawn size (render/dynamic_resolution.h), the shaders sample them as
+  // any texture.
+  // fnxf_xiii (2026-11-21): the plain forms wanted with FSR 3.1 on too (the other mode's page has none): set by the
+  // Switch pre-pass.
+  bool plain = false;
+  bool PlainUnused() const { return motion && !plain; }
   std::function<bool(uint64_t key)> dksh_fast;
   // fnxf_xiii (2026-10-30): a diagnostic: variants recorded as failed are compiled again (fnxf_xiii_prepass_retry_failed).
   bool retry_failed = false;
@@ -99,5 +108,7 @@ bool PrepassNeeded(const PrepassConfig &config);
 
 // Lists the game files the scan reads (sorted), with their sizes.
 std::vector<std::pair<std::string, uint64_t>> ListGameFiles(const std::string &root);
+// fnxf_xiii (2026-11-20): game_root's files and extra_roots'.
+std::vector<std::pair<std::string, uint64_t>> ListGameFiles(const PrepassConfig &config);
 
 }  // namespace renut::nxs

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <new>
 
 #include <zstd.h>
 
@@ -46,6 +47,13 @@ bool FrontEndStore::Open(const std::string &base) {
   dat_path_ = base + ".dat";
   ok_ = LoadLocked() || StartLocked();
   return ok_;
+}
+
+// fnxf_xiii (2026-12-02): front_end_store.h. The members' destructors free everything; a new store in its place.
+void FrontEndStore::Close() {
+  Sync();
+  this->~FrontEndStore();
+  new (this) FrontEndStore();
 }
 
 bool FrontEndStore::IsOpen() {

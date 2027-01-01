@@ -44,6 +44,10 @@
 #include "me/me_platform_compat.h"  // RexSwitchSetCurrentThreadPriorityOk
 #include "renut_engine/frame_timing.h"  // fnxf_xiii (2026-11-05): the frame's pieces (fnxf_xiii_diag_vsync_timing)
 
+#include <rex/cvar.h>
+
+REXCVAR_DECLARE(bool, fnxf_xiii_fsr1_half);  // render/fsr1.cpp
+
 namespace renut::gpu {
 void NoteGpuWaitMsLocked(double ms);  // fnxf_xiii (2026-10-27): render/draw.cpp, the [burst] line
 }
@@ -79,9 +83,11 @@ void NoteGpuWaitMsLocked(double ms);  // fnxf_xiii (2026-10-27): render/draw.cpp
 #include "host_shaders/lanczos2_ps.deko3d.h"  // fnxf_xiii (2026-10-25): fnxf_xiii_renut_upscale_filter
 #include "host_shaders/upscale_l15_ps.deko3d.h"
 #include "host_shaders/fsr1_easu_ps.deko3d.h"  // fnxf_xiii (2026-10-25)
+#include "host_shaders/fsr1_easu_h_ps.deko3d.h"  // fnxf_xiii (2026-12-31, fnxf_xiii_fsr1_half)
 #include "host_shaders/upscale_bilinear_ps.deko3d.h"
 #include "host_shaders/present_lanczos_ps.deko3d.h"  // fnxf_xiii (2026-11-07)
 #include "host_shaders/present_easu_ps.deko3d.h"
+#include "host_shaders/present_easu_h_ps.deko3d.h"  // fnxf_xiii (2026-12-31, fnxf_xiii_fsr1_half)
 #endif
 #if defined(_WIN32)
 #include "host_shaders/depth_resolve_ms_ps.dxil.h"
@@ -295,7 +301,9 @@ bool BuildPresentPipeline(VideoState &s) {
 #if defined(PLUME_DEKO3D)
   // fnxf_xiii (2026-11-07): the upscaling scan-outs (optional: without them the bilinear one).
   s.present_lanczos_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(present_lanczos_ps), "present_lanczos_ps");
-  s.present_easu_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(present_easu_ps), "present_easu_ps");
+  s.present_easu_ps = REXCVAR_GET(fnxf_xiii_fsr1_half)  // fnxf_xiii (2026-12-31): render/fsr1.cpp
+                          ? CreateHostShader(s.device.get(), RENUT_HOST_SHADER(present_easu_h_ps), "present_easu_h_ps")
+                          : CreateHostShader(s.device.get(), RENUT_HOST_SHADER(present_easu_ps), "present_easu_ps");
   if (s.present_lanczos_ps) {
     desc.pixelShader = s.present_lanczos_ps.get();
     s.present_lanczos_pipeline = s.device->createGraphicsPipeline(desc);
@@ -318,7 +326,9 @@ bool BuildDepthResolvePipelines(VideoState &s) {
   // fnxf_xiii (2026-10-25, fnxf_xiii_renut_upscale_filter): optional; without them the game's own upscale shader draws.
   s.lanczos2_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(lanczos2_ps), "lanczos2_ps");
   s.upscale_l15_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(upscale_l15_ps), "upscale_l15_ps");
-  s.fsr1_easu_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(fsr1_easu_ps), "fsr1_easu_ps");
+  s.fsr1_easu_ps = REXCVAR_GET(fnxf_xiii_fsr1_half)  // fnxf_xiii (2026-12-31): render/fsr1.cpp
+                       ? CreateHostShader(s.device.get(), RENUT_HOST_SHADER(fsr1_easu_h_ps), "fsr1_easu_h_ps")
+                       : CreateHostShader(s.device.get(), RENUT_HOST_SHADER(fsr1_easu_ps), "fsr1_easu_ps");
   s.upscale_bilinear_ps =
       CreateHostShader(s.device.get(), RENUT_HOST_SHADER(upscale_bilinear_ps), "upscale_bilinear_ps");
 #endif

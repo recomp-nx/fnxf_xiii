@@ -43,6 +43,9 @@ class ContainerCache {
   void Add(uint64_t hash, const uint8_t *container, size_t size);
   // Writes what is buffered to the card.
   void Sync();
+  // fnxf_xiii (2026-12-02): out of memory, everything written first (the files closed, the entries freed); Open()
+  // loads the index again. For the shader pre-pass's end (ShaderStore::Close). Only while nobody uses it.
+  void Close();
 
   size_t Count();
   // Every container's hash.

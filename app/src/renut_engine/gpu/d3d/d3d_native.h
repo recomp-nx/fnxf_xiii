@@ -24,6 +24,7 @@
 #include <cmath>
 #include <limits>
 
+#include <rex/ppc/split.h>
 #include <rex/types.h>
 
 #include "renut_engine/gpu/guest/guest_memory.h"
@@ -38,15 +39,17 @@ struct Device {
   explicit operator bool() const { return bytes != nullptr; }
 
   u32 W(u32 offset) const { return *reinterpret_cast<const be_u32 *>(bytes + offset); }
-  void SetW(u32 offset, u32 value) { *reinterpret_cast<be_u32 *>(bytes + offset) = value; }
+  // fnxf_xiii (2026-12-28): a write marks its line for the draws' capture (rex/ppc/split.h, backend/queued.cpp).
+  void Mark(u32 offset, u32 size) const { rex::split::MarkDevice(va + offset, size); }
+  void SetW(u32 offset, u32 value) { *reinterpret_cast<be_u32 *>(bytes + offset) = value; Mark(offset, 4); }
   u16 H(u32 offset) const { return *reinterpret_cast<const be_u16 *>(bytes + offset); }
-  void SetH(u32 offset, u16 value) { *reinterpret_cast<be_u16 *>(bytes + offset) = value; }
+  void SetH(u32 offset, u16 value) { *reinterpret_cast<be_u16 *>(bytes + offset) = value; Mark(offset, 2); }
   u8 B(u32 offset) const { return bytes[offset]; }
-  void SetB(u32 offset, u8 value) { bytes[offset] = value; }
+  void SetB(u32 offset, u8 value) { bytes[offset] = value; Mark(offset, 1); }
   float F(u32 offset) const { return std::bit_cast<float>(W(offset)); }
   void SetF(u32 offset, float value) { SetW(offset, std::bit_cast<u32>(value)); }
   u64 Q(u32 offset) const { return *reinterpret_cast<const be_u64 *>(bytes + offset); }
-  void SetQ(u32 offset, u64 value) { *reinterpret_cast<be_u64 *>(bytes + offset) = value; }
+  void SetQ(u32 offset, u64 value) { *reinterpret_cast<be_u64 *>(bytes + offset) = value; Mark(offset, 8); }
 
   // m_Pending[word] (D3DTAGCOLLECTION).
   u64 Pending(u32 word) const { return Q(word * 8); }

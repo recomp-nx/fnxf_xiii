@@ -17,7 +17,9 @@
 #include <system_error>
 
 #include <rex/cvar.h>
+#include <rex/logging.h>  // fnxf_xiii (2026-12-01): the common pool's line
 REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-26): sdk/src/system/xobject.cpp
+REXCVAR_DECLARE(int32_t, fnxf_xiii_diag_prepass_recompile_one_in);  // fnxf_xiii (2026-12-02): nx_shaders/shader_prepass_switch.cpp
 #if REX_PLATFORM_SWITCH
 extern "C" void RexSwitchStackWatermarks(bool on);  // fnxf_xiii (2026-10-26): sdk/src/core/threading_posix.cpp
 extern "C" void RexSwitchPerfAsyncPresentHold(int hold);  // fnxf_xiii (2026-12-28): sdk/src/ui/switch_perf.cpp
@@ -40,6 +42,8 @@ extern "C" void RexSwitchPerfAsyncPresentHold(int hold);  // fnxf_xiii (2026-12-
 #if REX_PLATFORM_SWITCH
 #include "renut_engine/gpu/nx_shaders/shader_prepass_switch.h"
 #include "renut_engine/gpu/nx_shaders/boot_menu_switch.h"
+#include "renut_engine/gpu/backend/memory_report.h"  // fnxf_xiii (2026-12-02): LogHeapMap
+#include "cpu/fnxf_xiii_lang_pack.h"  // fnxf_xiii (2026-12-02): CloseLangPack
 #include "renut_engine/gpu/nx_shaders/thread_alloc.h"  // fnxf_xiii (2026-10-26): HeapSitesEnable
 #endif
 #endif
@@ -79,15 +83,42 @@ class FnxfXiiiApp : public rex::ReXApp {
       // fnxf_xiii (2026-12-28, from FNXF XIII-2): the window's present helper (fnxf_xiii_async_present) is not started by the
       // menu's or the pre-pass's frames: its thread's memory (144 KB) would lie among what they build, for the whole run.
       RexSwitchPerfAsyncPresentHold(1);
+      // fnxf_xiii (2027-01-01, from FNXF XIII-2, diagnostic; with log_diagnostics and fnxf_xiii_diag_prepass_recompile_one_in): the heap as the menu and
+      // the pre-pass find it, and every block tracked from here on.
+      if (REXCVAR_GET(log_diagnostics) && REXCVAR_GET(fnxf_xiii_diag_prepass_recompile_one_in) > 0) {
+        renut::gpu::LogHeapMap("before the boot menu");
+        renut::nxs::HeapSitesTrackSmall(true);
+      }
       renut::nxs::RunBootMenu(user_data_root());  // fnxf_xiii (2026-10-28): the achievements
       // fnxf_xiii (2026-10-21): the game's shaders, found in its files, translated and compiled on the console before
       // the window exists (the pre-pass draws on it itself); at once when they all are already.
-      renut::nxs::RunSwitchShaderPrepass("sdmc:/switch/fnxf_xiii/assets");
+      renut::nxs::RunSwitchShaderPrepass("sdmc:/switch/fnxf_xiii/assets", {});
 #if FNXF_XIII_PGO_GENERATE
       // fnxf_xiii (2026-10-26): the counts up to here (the pre-pass, when it compiled) as a part of their own.
       fnxf_xiii::PgoDump("prepass");
 #endif
+      // fnxf_xiii (2027-01-01, from FNXF XIII-2): the common pool (nx_shaders/thread_alloc.h) is made only here: the boot menu and the shader pre-pass
+      // above have the whole heap to themselves, and what they held is freed by now (the language pack their texts came from too; GlyphsInit
+      // below reads it again). Then the game's start-up and the renderer's device take theirs from it.
+      fnxf_xiii::CloseLangPack();
       RexSwitchPerfAsyncPresentHold(0);
+      if (REXCVAR_GET(log_diagnostics)) {
+        renut::gpu::LogHeapMap("before the pool");
+        renut::nxs::HeapSitesTrackSmall(false);
+      }
+      {
+        renut::nxs::PoolStartInfo pool{};
+        renut::nxs::PoolStart(&pool);
+        REXLOG_INFO("[pool] common pool made after the boot menu and the shader pre-pass: {} of {} pieces of 64 MB{}{}; "
+                    "the heap before it: {} MB in use, largest free block {} MB, {} empty slab chunks given back; after "
+                    "it: largest free block {} MB",
+                    pool.pieces, renut::nxs::kPoolPieces,
+                    pool.pieces ? "" : " (no room for it in one piece: the reservations of before)",
+                    pool.pieces && !pool.game_blocks_fit ? " (the game's large blocks do NOT fit beside it)" : "",
+                    pool.heap_in_use >> 20, pool.largest_before >> 20, pool.chunks_freed, pool.largest_after >> 20);
+      }
+      if (REXCVAR_GET(log_diagnostics))
+        renut::gpu::LogHeapMap("after the pool");
 #endif
     }
 #endif

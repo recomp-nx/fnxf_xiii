@@ -26,6 +26,10 @@ bool BoolSpecMask(uint64_t hash, uint32_t mask[8]);
 // device is made.
 void InstallShaderCache();
 void SaveShaderCache();
+// fnxf_xiii (2026-12-02): the cache out of memory (saved first: its file closed, its index and buffers freed); the
+// next use loads it again from the card. For the shader pre-pass's end (nx_shaders/shader_store.h Close): the game
+// starts with the heap whole. Only while nothing compiles or looks a variant up.
+void UnloadShaderCache();
 
 // fnxf_xiii (2026-10-21): the shader pre-pass's view of the DKSH cache (opened by whichever comes first).
 bool CacheHas(uint64_t key);

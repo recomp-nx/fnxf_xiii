@@ -82,6 +82,16 @@ class ShaderStore {
   // Writes buffered records through to the card.
   void Sync();
 
+  // fnxf_xiii (2026-12-02): the store out of memory, everything written first: its files closed, the index and every
+  // buffer freed; Open() then loads it again from the card. For the shader pre-pass's end: what it built over hours
+  // lies all over the heap, and the game starts with the heap whole (the renderer opens the store afresh, as at a
+  // start with nothing to compile). Only while nobody uses the store or holds a pointer from it (Find,
+  // VertexInputs, Literals).
+  void Close();
+  // fnxf_xiii (2026-12-02): the calling thread's compression contexts (Add, ReadGlsl), before the thread ends: they
+  // were the thread's for good, and a pre-pass thread's stayed in the heap after it.
+  static void ReleaseThreadBuffers();
+
   const ShaderVertexInput *VertexInputs() const { return inputs_.data(); }
   const ShaderLiteral *Literals() const { return literals_.data(); }
   const std::string &Path() const { return path_; }
@@ -102,6 +112,9 @@ class ShaderStore {
   void SyncLocked();  // at load: everything, now (one thread)
   const StoredShader *Index(StoredShader &&s, const ShaderVertexInput *inputs, const ShaderLiteral *literals);
 
+  // fnxf_xiii (2026-12-02): Open's once, as members (a function's std::once_flag before): a closed store opens again.
+  NxMutex open_mutex_;
+  bool open_tried_ = false, open_ok_ = false;
   std::string path_;      // the version 1 file's name (fnxf_xiii_shaders.bin); the others are made from it
   std::string idx_path_, dat_path_;
   NxFile idx_, dat_;
@@ -123,7 +136,16 @@ class ShaderStore {
   bool read_only_ = false;
   mutable NxSharedMutex mutex_;  // the index
   NxMutex file_mutex_;            // the file's position
-  std::deque<StoredShader> shaders_;
+  // fnxf_xiii (2026-12-02): made with the first shader put in (Shaders()), not with the store. libstdc++'s std::deque
+  // allocates its map and its first node when it is constructed, so the fresh store Close() puts in place made two
+  // blocks (64 and 368 bytes) where the heap had room at that moment: session 147 found them at 33 and 66 MB, the
+  // only blocks of the pre-pass left in the heap, and the common pool began above them instead of at 16 MB.
+  std::unique_ptr<std::deque<StoredShader>> shaders_;
+  std::deque<StoredShader> &Shaders() {
+    if (!shaders_)
+      shaders_ = std::make_unique<std::deque<StoredShader>>();
+    return *shaders_;
+  }
   // fnxf_xiii (2026-10-23): sorted by hash, found by binary search (sorted_index.h).
   SortedIndex<StoredShader *> index_;
   SortedIndex<uint8_t> failed_;

@@ -30,6 +30,10 @@ struct ScreenFramebuffer {
   bool hd = false;
   bool Open(bool want_1080p);
   void Close();
+  // framebufferEnd, when the window holds the buffer framebufferBegin took. Without one (the window's cur_slot is -1) libnx's framebufferEnd writes
+  // the picture 4 GB past its buffers: a memory fault at the pre-pass screen's first frame after the settings menu (seen in FNXF XIII-2, 2026-11-19).
+  // False: nothing is shown, and the state is logged (the first times).
+  bool End();
 };
 
 }  // namespace renut::nxs

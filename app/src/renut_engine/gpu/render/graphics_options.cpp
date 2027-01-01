@@ -274,8 +274,8 @@ RenderScale SurfaceRenderScale(const d3d::SurfaceDesc &desc, RenderScale resolut
   // fnxf_xiii (2026-11-07, dynamic resolution): the scene's targets (multisampled, and the rest but the shadow maps, the
   // post-processing buffers and the output's 1280x720 ones) are drawn at the frame's dynamic resolution
   // (dynamic_resolution.h).
-  RenderScale scene = resolution;
-  scene.drs = DrsOn();
+  // fnxf_xiii (2026-12-31): or made at the drawn size (fnxf_xiii_drs_sized_targets, dynamic_resolution.h).
+  RenderScale scene = DrsTargetScale(resolution);
   if ((u32(desc.SurfaceInfo) >> 16) & 3)
     return scene;  // multisampled: the scene's
   const u32 width = d3d::SurfaceWidth(desc.Size);
@@ -283,7 +283,7 @@ RenderScale SurfaceRenderScale(const d3d::SurfaceDesc &desc, RenderScale resolut
   // fnxf_xiii (2026-11-07, dynamic resolution): a 1280x720 scene's 1280x720 targets drawn after its picture's copy (the
   // copy's, the HUD's: promoted, as for a 1920x1080 output below) are the output's at a 1280x720 output too: not
   // dynamic (the copy scales the drawn part up to them).
-  if (scene.drs && !g_latched.output_1080p && width == 1280 && height == 720 && fnxf_xiii::RenderHeight() == 720 &&
+  if (DrsOn() && !g_latched.output_1080p && width == 1280 && height == 720 && fnxf_xiii::RenderHeight() == 720 &&
       g_output_phase && g_promoted.count(OutputTargetKey(desc)))
     return {};
   // fnxf_xiii (2026-11-08): a 1600x900 / 1024x576 / 1920x1080 scene's targets of its size promoted in the output phase

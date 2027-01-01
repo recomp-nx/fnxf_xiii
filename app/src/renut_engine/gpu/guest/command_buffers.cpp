@@ -1,6 +1,7 @@
 /**
  * @file    gpu/guest/command_buffers.cpp
  */
+#include "renut_engine/gpu/guest/resources.h"
 #include "renut_engine/gpu/guest/command_buffers.h"
 #include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/gpu/log.h"
@@ -604,6 +605,7 @@ void RecordDraw(u32 device_va, const DrawCall &call, u32 up_vertex_bytes, u32 up
   if (!op)
     return;
   op->call = call;
+  op->call.declaration_capture = CaptureNativeDeclaration(GuestPtr<const u8>(device_va));  // fnxf_xiii (2026-12-31)
   op->call.up_vertices = nullptr;
   op->call.up_indices = nullptr;
   if (call.up_vertices)
@@ -618,6 +620,7 @@ void RecordDeferredDraw(u32 device_va, const DrawCall &call, const u8 *scratch, 
   if (!op)
     return;
   op->call = call;
+  op->call.declaration_capture = CaptureNativeDeclaration(GuestPtr<const u8>(device_va));  // fnxf_xiii (2026-12-31)
   op->call.up_vertices = nullptr;
   op->up_vertices = Reserve(*buffer, bytes);
   std::lock_guard lock(g_record_mutex);

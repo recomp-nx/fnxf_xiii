@@ -61,8 +61,10 @@ REXCVAR_DEFINE_BOOL(fnxf_xiii_deko3d_variant_log, false, "Game/Renut",
 #include "renut_engine/gpu/backend/backend.h"
 #include "renut_engine/frame_timing.h"  // fnxf_xiii (2026-11-05): the render thread's pipeline time ([pipes])
 #include "renut_engine/gpu/render/format.h"
+#include "renut_engine/gpu/render/fsr3.h"  // fnxf_xiii (2026-11-19): Fsr3On
 #include "renut_engine/gpu/render/dynamic_resolution.h"  // fnxf_xiii (2026-11-19): DrsShaderBit
 #include "renut_engine/gpu/log.h"
+#include "renut_engine/gpu/nx_shaders/thread_alloc.h"  // fnxf_xiii (2026-11-29): the pipeline pool
 #include "renut_engine/gpu/guest/resources.h"
 #include "renut_engine/gpu/render/shader_library.h"
 #include "renut_engine/gpu/fnxf_xiii_renut_tuning.h"
@@ -437,12 +439,16 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineKey &key, const Pipel
   // (key.reserved bit 2: the off half of the in-run A/B, fnxf_xiii_renut_ab_target 17.)
   if (fnxf_xiii::renut_gpu::SkinOnceOn() && !(key.reserved & 4u))
     spec[spec_count++] = plume::RenderSpecConstant(913, 1);
-  // fnxf_xiii (2026-11-16): the motion vectors (key.reserved bits 8-10, render/draw.cpp), constant 914; 0 is the GLSL's
-  // default (none).
-  // fnxf_xiii (2026-11-19): bit 0: dynamic resolution with the shaders' coordinate code this session (DrsShaderBit:
-  // off with fnxf_xiii_drs_sized, the default; renutDrsUv then folds away). Every pipeline's, the pipeline list's too
-  // (not a key bit: the same for the whole session).
-  if (const uint32_t fx = ((key.reserved >> 8) & 7u) | (DrsShaderBit() ? 1u : 0u))
+  // fnxf_xiii (2026-11-16): the motion vectors (key.reserved bits 8-10, render/draw.cpp), constant 914; 0 is the
+  // GLSL's default (none).
+  // fnxf_xiii (2026-11-19): bit 0: dynamic resolution is on this session (renutDrsUv: off, the shaders have none of
+  // its code). Every pipeline's, the pipeline list's too (not a key bit: the same for the whole session).
+  // fnxf_xiii (2026-11-19): bit 2 for every pipeline of a session with FSR 3.1 on, not only the scene draws'
+  // (the key's bit): one form of each shader to compile, not two (the pre-pass made the plain forms and the
+  // motion-vector twins: two full runs). A draw without motion has its motion word 0, which the form tests at run
+  // time, as every shader did before 2026-11-16. The key's bit is still the draw's own (the motion diagnostic
+  // without FSR 3.1).
+  if (const uint32_t fx = ((key.reserved >> 8) & 7u) | (DrsShaderBit() ? 1u : 0u) | (Fsr3On() ? 4u : 0u))
     spec[spec_count++] = plume::RenderSpecConstant(914, fx);
   desc.specConstants = spec_count ? spec : nullptr;
   desc.specConstantsCount = spec_count;
@@ -1085,6 +1091,9 @@ void PrebuildWorker() {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
   fnxf_xiii::renut_gpu::OnPrebuildWorkerStart();  // fnxf_xiii: its core and priority on the Switch
+  // fnxf_xiii (2026-11-29): what this thread allocates (the pipelines it builds ahead, their shader code, the
+  // compiles) from the shared region (nx_shaders/thread_alloc.h), not the heap.
+  renut::nxs::PipelinePoolThread(true);
   std::unique_lock lock(g_prebuild.mutex);
   for (;;) {
     g_prebuild.work.wait(lock, [] { return g_prebuild.stop || QueuedLocked(); });

@@ -28,6 +28,14 @@ REXCVAR_DEFINE_DOUBLE(fnxf_xiii_fsr1_sharpness, 0.0, "Game/Enhancements",
                       "sharpest and the default here, 2 = little (AMD's default is 0.2)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+// fnxf_xiii (2026-12-31, from fnxf_xiii_lr): EASU (fsr1_easu_ps, present_easu_ps) in packed half precision: the
+// *_easu_h_ps.glsl forms (uam's dk_h2op): the taps and colour sums two at a time in halves, 12 gathers instead of 12
+// gathers and 12 loads. Emulated against the f32 form on a gameplay frame: 68-74 dB, under a level on average.
+REXCVAR_DEFINE_BOOL(fnxf_xiii_fsr1_half, true, "Game/Enhancements",
+                    "FSR 1's EASU in packed half precision (the upscale and the scan-out's); false = "
+                    "the 32-bit form")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 #if defined(PLUME_DEKO3D)
 
 #include "host_shaders/fsr1_rcas_ps.deko3d.h"

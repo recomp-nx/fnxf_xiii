@@ -2,12 +2,14 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace renut::nxs {
 
 // Before the game starts and before the renderer makes its swapchain: returns at once when every game shader is
 // already in the store and compiled (or fnxf_xiii_shader_prepass is off).
-void RunSwitchShaderPrepass(const std::string &game_root);
+// fnxf_xiii (2026-11-20): extra_roots: more folders scanned too (the DLC packages).
+void RunSwitchShaderPrepass(const std::string &game_root, const std::vector<std::string> &extra_roots = {});
 
 // fnxf_xiii (2026-10-21): started as an applet (from the album: about 400 MB, the game needs far more) rather than as
 // an application (title takeover).

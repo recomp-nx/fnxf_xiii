@@ -136,6 +136,15 @@ std::vector<std::pair<std::string, uint64_t>> ListGameFiles(const std::string &r
   return files;
 }
 
+std::vector<std::pair<std::string, uint64_t>> ListGameFiles(const PrepassConfig &config) {
+  auto files = ListGameFiles(config.game_root);
+  for (const std::string &extra : config.extra_roots) {
+    auto more = ListGameFiles(extra);
+    files.insert(files.end(), more.begin(), more.end());
+  }
+  return files;
+}
+
 namespace {
 
 // The variant lists merged (the recorded one first; a release's lines it lacks after), each variant once.
@@ -147,7 +156,7 @@ std::vector<VariantEntry> MergedVariants(const PrepassConfig &config) {
   std::unordered_map<std::string, size_t> at;
   for (const std::string &path : config.variant_lists) {
     for (VariantEntry &e : LoadVariantList(path)) {
-      if (StripMotion(e) && e.values.empty())
+      if (StripFx(e) && e.values.empty())
         continue;
       const auto [it, fresh] = at.emplace(e.Identity(), all.size());
       if (fresh)
@@ -159,8 +168,8 @@ std::vector<VariantEntry> MergedVariants(const PrepassConfig &config) {
   return all;
 }
 
-// fnxf_xiii (2026-11-16): the recorded list written again without motion-vector lines, should it have any (each kept as
-// its plain form when the list lacks it). At the start check, before anything reads the list.
+// fnxf_xiii (2026-11-16): the recorded list written again without motion-vector lines, should it have any (each
+// kept as its plain form when the list lacks it). At the start check, before anything reads the list.
 void PlainListOnly(const PrepassConfig &config) {
   if (config.variant_lists.empty())
     return;
@@ -168,13 +177,13 @@ void PlainListOnly(const PrepassConfig &config) {
   std::vector<VariantEntry> lines = LoadVariantList(path);
   size_t motion = 0;
   for (const VariantEntry &e : lines)
-    motion += MotionVariant(e) ? 1 : 0;
+    motion += FxBits(e) ? 1 : 0;
   if (!motion)
     return;
   std::vector<VariantEntry> out;
   std::unordered_map<std::string, size_t> at;
   for (VariantEntry &e : lines) {
-    if (StripMotion(e) && e.values.empty())
+    if (StripFx(e) && e.values.empty())
       continue;
     const auto [it, fresh] = at.emplace(e.Identity(), out.size());
     if (fresh)
@@ -196,24 +205,31 @@ void PlainListOnly(const PrepassConfig &config) {
 std::vector<VariantEntry> MotionTwins(const PrepassConfig &config, ShaderStore &store,
                                       const std::vector<VariantEntry> &listed) {
   std::vector<VariantEntry> twins;
-  if (!config.motion)
+  uint32_t forms[1];
+  size_t form_count = 0;
+  if (config.motion)
+    forms[form_count++] = kVariantMotionBit;  // the one form FSR 3.1 draws with (shader_prepass.h)
+  if (!form_count)
     return twins;
   std::unordered_set<std::string> seen;
-  auto add = [&](uint64_t hash, bool pixel, std::vector<std::pair<uint32_t, uint32_t>> values, uint64_t plain_key) {
-    auto it = std::find_if(values.begin(), values.end(), [](const auto &v) { return v.first == kVariantWordFx; });
-    if (it != values.end())
-      it->second |= kVariantMotionBit;
-    else
-      values.insert(std::find_if(values.begin(), values.end(), [](const auto &v) { return v.first > kVariantWordFx; }),
-                    std::make_pair(uint32_t(kVariantWordFx), uint32_t(kVariantMotionBit)));
-    VariantEntry t;
-    t.tag = TranslatorTag();
-    t.key = MotionTwinKey(plain_key);
-    t.hash = hash;
-    t.pixel = pixel;
-    t.values = std::move(values);
-    if (seen.insert(t.Identity()).second)
-      twins.push_back(std::move(t));
+  auto add = [&](uint64_t hash, bool pixel, const std::vector<std::pair<uint32_t, uint32_t>> &plain, uint64_t plain_key) {
+    for (size_t f = 0; f < form_count; f++) {
+      std::vector<std::pair<uint32_t, uint32_t>> values = plain;
+      auto it = std::find_if(values.begin(), values.end(), [](const auto &v) { return v.first == kVariantWordFx; });
+      if (it != values.end())
+        it->second |= forms[f];
+      else
+        values.insert(std::find_if(values.begin(), values.end(), [](const auto &v) { return v.first > kVariantWordFx; }),
+                      std::make_pair(uint32_t(kVariantWordFx), forms[f]));
+      VariantEntry t;
+      t.tag = TranslatorTag();
+      t.key = FxTwinKey(plain_key, forms[f]);
+      t.hash = hash;
+      t.pixel = pixel;
+      t.values = std::move(values);
+      if (seen.insert(t.Identity()).second)
+        twins.push_back(std::move(t));
+    }
   };
   for (const VariantEntry &e : listed)
     if (e.tag == TranslatorTag() && store.Find(e.hash))
@@ -252,6 +268,15 @@ void OpenFrontEndStore(const PrepassConfig &config) {
 
 }  // namespace
 
+namespace {
+// fnxf_xiii (2026-11-10): the translations from the container cache, summed over the threads (RunPrepass).
+struct CachedStats {
+  std::atomic<uint64_t> translate{0}, add{0}, nx_lock{0}, pthread_lock{0}, heap{0}, heap_lock{0}, last{0};
+  std::atomic<uint32_t> heap_calls{0};
+};
+CachedStats g_cached_stats;
+}  // namespace
+
 bool PrepassNeeded(const PrepassConfig &config) {
   // fnxf_xiii (2026-10-23): each step's time in the log (the start's wait before the game shows).
   using Clock = std::chrono::steady_clock;
@@ -282,7 +307,7 @@ bool PrepassNeeded(const PrepassConfig &config) {
   OpenFrontEndStore(config);
   step("front-end index");
   const std::filesystem::path root(config.game_root);
-  const auto files = ListGameFiles(config.game_root);
+  const auto files = ListGameFiles(config);
   step(fmt::format("listing {} game files", files.size()).c_str());
   for (const auto &[path, size] : files) {
     const std::string name = std::filesystem::path(path).lexically_relative(root).generic_string();
@@ -298,8 +323,10 @@ bool PrepassNeeded(const PrepassConfig &config) {
   config.have_dksh(0);  // the DKSH cache loaded (its own line has its time)
   step("DKSH cache");
   bool needed = false;
+  // fnxf_xiii (2026-11-19): with FSR 3.1 on the plain forms are not drawn (PlainUnused): only
+  // their twins are looked for, below.
   store.ForEach([&](const StoredShader &s) {
-    if (!needed && (!config.wanted || config.wanted(s.pixel, s.boolMask)) && !store.Failed(s.entry.hash) &&
+    if (!needed && !config.PlainUnused() && (!config.wanted || config.wanted(s.pixel, s.boolMask)) && !store.Failed(s.entry.hash) &&
         (!config.have_dksh(s.dkKey) || (config.dksh_fast && config.dksh_fast(s.dkKey))))
       needed = true;
   });
@@ -315,7 +342,10 @@ bool PrepassNeeded(const PrepassConfig &config) {
   if (!needed) {
     const std::vector<VariantEntry> merged = MergedVariants(config);
     for (const VariantEntry &e : merged) {
-      if (VariantWanted(config, store, e)) {
+      // a line of another translation has its key made (and the list written again) by the pre-pass, with
+      // dynamic resolution on too: its twins' keys come from it
+      if (config.PlainUnused() ? (e.tag != TranslatorTag() && store.Find(e.hash) != nullptr)
+                               : VariantWanted(config, store, e)) {
         needed = true;
         break;
       }
@@ -359,16 +389,51 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
     if (wanted)
       progress.phase = int(PrepassPhase::kCached);
     const size_t done = cache.ForEachContainer(
-        [&](uint64_t hash) { return !store.Find(hash) && !store.Failed(hash); },
+        // fnxf_xiii (2026-11-19): 'cancel' stops this step too (closed from HOME while it translated, the pre-pass
+        // went on until the system ended the software).
+        [&](uint64_t hash) { return !progress.cancel && !store.Find(hash) && !store.Failed(hash); },
         [&](uint64_t hash, const uint8_t *c, size_t size) {
-          progress.cached_done++;
+          if (progress.cancel)
+            return;
+          const uint32_t n_done = progress.cached_done.fetch_add(1) + 1;
+          // fnxf_xiii (2026-11-10): where this step's time goes (a line every 1000 shaders): translating, adding to the
+          // store, and the waits inside them (our locks, pthread / Mesa locks, newlib's heap and its lock). The CPU
+          // sat mostly idle while all 25,163 stored shaders were translated again (translator version 8).
+          const ThreadWaits w0 = MyWaits();
+          const uint64_t t0 = WaitTicks();
           TranslatedShader t;
           if (config.translate_scope)
             config.translate_scope(true);
           const bool ok = Translate(c, size, t);
           if (config.translate_scope)
             config.translate_scope(false);
-          if (ok && store.Add(t)) {
+          const uint64_t t1 = WaitTicks();
+          const bool added = ok && store.Add(t);
+          const uint64_t t2 = WaitTicks();
+          {
+            const ThreadWaits &w = MyWaits();
+            g_cached_stats.translate += t1 - t0;
+            g_cached_stats.add += t2 - t1;
+            g_cached_stats.nx_lock += w.nx_lock - w0.nx_lock;
+            g_cached_stats.pthread_lock += w.pthread_lock - w0.pthread_lock;
+            g_cached_stats.heap += w.heap - w0.heap;
+            g_cached_stats.heap_lock += w.heap_lock - w0.heap_lock;
+            g_cached_stats.heap_calls += w.heap_calls - w0.heap_calls;
+            if (n_done % 1000 == 0) {
+              const uint64_t now = WaitTicks();
+              const uint64_t last = g_cached_stats.last.exchange(now);
+              auto ms = [](std::atomic<uint64_t> &a) { return WaitTicksToMs(a.exchange(0)) / 1000.0; };
+              const double tr = ms(g_cached_stats.translate), ad = ms(g_cached_stats.add);
+              const double nx = ms(g_cached_stats.nx_lock), pt = ms(g_cached_stats.pthread_lock);
+              const double hp = ms(g_cached_stats.heap), hl = ms(g_cached_stats.heap_lock);
+              log(fmt::format("cached: {} done; the last 1000 in {:.1f} s; thread-seconds: translating {:.1f}, adding to "
+                              "the store {:.1f}; of them waiting: our locks {:.1f}, pthread / Mesa locks {:.1f}, newlib "
+                              "heap {:.1f} ({} calls; its lock {:.1f})",
+                              n_done, last ? WaitTicksToMs(now - last) / 1000.0 : 0.0, tr, ad, nx, pt, hp,
+                              g_cached_stats.heap_calls.exchange(0), hl));
+            }
+          }
+          if (added) {
             progress.added++;
             progress.stored++;
           }
@@ -391,13 +456,11 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
       store.Sync();
       log(fmt::format("container cache: {} of its {} containers translated (no game file read for them)", done,
                       cache.Count()));
-      if (config.memory_report)
-        config.memory_report("after the container cache's translations");
     }
   }
 
   // ---- phase 1: the game files (the step shown only when there are files to read: fnxf_xiii, 2026-10-23).
-  const auto files = ListGameFiles(config.game_root);
+  const auto files = ListGameFiles(config);
   // fnxf_xiii (2026-10-21): each file read whole into memory (one card operation), then its 32 MB ranges scanned
   // there by every thread; one thread reads the next file meanwhile, while the budget allows. (A whole file per
   // thread left one thread scanning the 1.6 GB file alone at the end.) A file there is no block for is scanned
@@ -747,7 +810,9 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
     if (store.Failed(s.entry.hash))
       return;  // uam failed on it before: not tried at every start (the game compiles it again if it is drawn)
     // a fast pass's DKSH (or one an older uam made worse: the DKSH cache's generation) is compiled in full again
-    if (config.have_dksh(s.dkKey) && !(config.dksh_fast && config.dksh_fast(s.dkKey)))
+    // fnxf_xiii (2026-11-19): with dynamic resolution or FSR 3.1 on the plain forms are not drawn: not compiled (their twins
+    // are, below)
+    if (config.PlainUnused() || (config.have_dksh(s.dkKey) && !(config.dksh_fast && config.dksh_fast(s.dkKey))))
       cached++;
     else
       todo.push_back({&s, nullptr});
@@ -782,7 +847,7 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
         e.tag = TranslatorTag();
         keys_changed = true;
       }
-      if (VariantWanted(config, store, e))
+      if (!config.PlainUnused() && VariantWanted(config, store, e))
         todo.push_back({s, &e});
       else
         variants_cached++;
@@ -805,9 +870,12 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
       }
     }
     if (config.log)
-      config.log(fmt::format("FSR 3.1: {} motion-vector twins (of {} listed variants and the default variants), {} of "
-                             "them to compile; none is a line of the list",
-                             twins.size(), variants.size(), twins_todo));
+      config.log(fmt::format("{}: {} twins (of {} listed variants and the default variants), {} of them to compile; "
+                             "none is a line of the list{}",
+                             "FSR 3.1",
+                             twins.size(), variants.size(), twins_todo,
+                             config.PlainUnused() ? "; the plain forms are not drawn with these settings: not compiled"
+                                                  : ""));
   }
   // The recorded list written again with this translation's keys.
   if (keys_changed && !config.variant_lists.empty())
@@ -838,8 +906,6 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
   if (glsl_needed)
     log(in_memory ? fmt::format("compile: the shaders' GLSL in memory ({} MB, compressed)", (in_memory + (1u << 19)) >> 20)
                   : std::string("compile: the shaders' GLSL could not be read into memory; read from the card"));
-  if (glsl_needed && config.memory_report)
-    config.memory_report("before the compiles");
   if (!todo.empty()) {
     std::atomic<size_t> next{0};
     RunThreads(config, [&](int) {
@@ -905,6 +971,21 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
           store.AddFailure(v ? key : s.entry.hash);
           log(fmt::format("shader {:016X}{}: uam failed: {}", s.entry.hash, v ? fmt::format(" variant {:016X}", key) : "",
                           ulog.substr(0, 400)));
+          // fnxf_xiii (2026-11-10): the GLSL kept (the first 200 failures of a run) next to the store, in failed/,
+          // for the translator's fixes: FF XIII-2's first full run had 57 (r32 and iTexCoord0 undeclared).
+          static std::atomic<uint32_t> dumped{0};
+          if (!config.store_path.empty() && dumped.fetch_add(1) < 200) {
+            std::error_code ec;
+            const auto dir = std::filesystem::path(config.store_path).parent_path() / "failed";
+            std::filesystem::create_directories(dir, ec);
+            if (FILE *f = std::fopen((dir / fmt::format("{:016X}{}.glsl", s.entry.hash,
+                                                        v ? fmt::format("_{:016X}", key) : "")).string().c_str(),
+                                     "wb")) {
+              std::fwrite(glsl.data(), 1, glsl.size(), f);
+              std::fprintf(f, "\n/* uam:\n%s\n*/\n", ulog.c_str());
+              std::fclose(f);
+            }
+          }
         }
         progress.compile_done++;
       }
@@ -915,6 +996,13 @@ void RunPrepass(const PrepassConfig &config, PrepassProgress &progress) {
   }
   if (glsl_in_memory || glsl_needed)
     store.ReleaseGlslMemory();
+  {
+    // fnxf_xiii (2026-12-02): the in-flight set's bucket array goes with the compile step (an emptied
+    // std::unordered_set keeps it: the 104 bytes session 144's heap map found still in use after the pre-pass and
+    // everything it built was closed). The compile threads have ended.
+    std::lock_guard<std::mutex> lock(g_in_flight_mutex);
+    std::unordered_set<uint64_t>().swap(g_in_flight);
+  }
   log(fmt::format("compile: {} done, {} failed", progress.compile_done.load(), progress.compile_failed.load()));
   // fnxf_xiii (2026-10-23): the front ends, a step of their own.
   if (!front_end_todo.empty() && !progress.cancel && !progress.skip_compile) {

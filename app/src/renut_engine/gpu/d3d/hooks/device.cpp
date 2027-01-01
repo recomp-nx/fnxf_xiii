@@ -14,6 +14,7 @@
  * (BlockOnFence_hook), and Swap waits when the game gets a frame too far ahead.
  */
 #include <rex/frame_latency.h>  // fnxf_xiii (2026-10-19)
+#include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/display_sync.h"
 #include "renut_engine/frame_interval.h"  // fnxf_xiii (2026-10-25)
 #include "renut_engine/frame_timing.h"    // fnxf_xiii (2026-11-05, fnxf_xiii_diag_vsync_timing)
@@ -1156,6 +1157,7 @@ u32 D3DDevice_BeginCommandBuffer_hook(u32 device_va, u32 command_buffer, u32 fla
   // The buffer starts with no fetch constants, and dirty in everything it does
   // not inherit.
   std::memset(d.bytes + native::off::TextureFetch, 0, 0x300);
+  d.Mark(native::off::TextureFetch, 0x300);
   for (u32 i = 0; i < 5; ++i)
     d.SetPending(i, ~u64(own[i]));
 

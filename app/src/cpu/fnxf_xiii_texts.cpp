@@ -24,6 +24,7 @@
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
+#include <rex/system/xmemory.h>
 
 #include <fmt/format.h>
 
@@ -169,6 +170,7 @@ extern "C" REX_FUNC(sub_824E1AA0) {
             base[buffer + n - 1] = 0;
             length = n;
           }
+          rex::memory::MarkStoreCardsAt(base, buffer, n);  // (the drawing's copy of the page: rex/ppc/split.h)
         }
         ctx.r3.u64 = length;
         return;

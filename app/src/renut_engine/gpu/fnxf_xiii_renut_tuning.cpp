@@ -35,7 +35,14 @@
 #endif
 
 #include <rex/cvar.h>
+#include "renut_engine/gpu/log.h"
 REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-24): sdk/src/system/xobject.cpp
+// fnxf_xiii (2026-12-28): one flag each (gpu/log.h)
+REXCVAR_DEFINE_BOOL(log_renut_gpu, false, "Logging", "The [renut_gpu] info lines of the log (warnings and errors are always there)");
+REXCVAR_DEFINE_BOOL(log_flash, false, "Logging", "The [flash] lines: textures whose memory held something else");
+REXCVAR_DEFINE_BOOL(log_saltynx, false, "Logging", "The [saltynx] depth sizes lines: what the shown resolution was taken from");
+REXCVAR_DEFINE_BOOL(log_deko3d, false, "Logging", "The [deko3d] lines: the back end's messages (deko3d.log has them always)");
+REXCVAR_DEFINE_BOOL(log_drs, false, "Logging", "The [drs] lines: frames a second and dynamic resolution, every 10 s and at each change");
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>  // fnxf_xiii (2026-11-11): the guest threads' call chains on request
@@ -936,13 +943,13 @@ void StatsGameFrame() {
     uint64_t d[6];
     for (int i = 0; i < 6; ++i)
       d[i] = g_header_differ[i].exchange(0, std::memory_order_relaxed);
-    REXLOG_INFO("[flash] header vs device (same data): {} binds with other fields; by dword: 0 (signs, pitch, tiling) "
+    if (FNXF_LOG_ON(log_flash)) REXLOG_INFO("[flash] header vs device (same data): {} binds with other fields; by dword: 0 (signs, pitch, tiling) "
                 "{}, 3 (swizzle, number format, exponent) {}, 4 (mip levels) {}, 5 (mips) {}, 1/2 {}", binds, d[0], d[3],
                 d[4], d[5], d[1] + d[2]);
   }
   if (const uint64_t binds = g_device_swizzle[0].exchange(0, std::memory_order_relaxed)) {
     const uint64_t frames = g_device_swizzle[1].exchange(0, std::memory_order_relaxed);
-    REXLOG_INFO("[flash] device swizzle: {} binds in {} frames whose texture header's swizzle differed from the "
+    if (FNXF_LOG_ON(log_flash)) REXLOG_INFO("[flash] device swizzle: {} binds in {} frames whose texture header's swizzle differed from the "
                 "device's; sampled through the {}'s (fnxf_xiii_renut_device_swizzle)", binds, frames,
                 DeviceSwizzleOn() ? "device" : "header");
   }
@@ -1439,22 +1446,10 @@ static bool FrameDumpComboPressed() {
 
 // fnxf_xiii (2026-11-11): every thread's stack on request, into log/rex_stall.log (RexStallDumpNote: the stall
 // watchdog's dump, which fires only when frames stop): for a game stuck while it still draws (a battle's results that
-// never come). The file stall_dump_now next to the executable (written over sys-botbase; removed), or L + R + ZL + ZR
-// pressed together on any controller. Looked for once a second, always (one stat a second).
+// never come): L + R + ZL + ZR pressed together on any controller.
 extern "C" void RexStallDumpNote(const char *note);
 static void StallDumpOnRequest() {
-  static auto last_look = std::chrono::steady_clock::time_point{};
-  const auto now = std::chrono::steady_clock::now();
   bool go = false;
-  if (now - last_look >= std::chrono::seconds(1)) {
-    last_look = now;
-    std::error_code ec;
-    const std::filesystem::path trigger = NextToExecutable("stall_dump_now");
-    if (std::filesystem::exists(trigger, ec)) {
-      std::filesystem::remove(trigger, ec);
-      go = true;
-    }
-  }
 #if REX_PLATFORM_SWITCH
   static PadState pad;
   static bool ready = false;
@@ -1468,7 +1463,7 @@ static void StallDumpOnRequest() {
     go = true;
 #endif
   if (go) {
-    REXLOG_INFO("[stall] thread dump on request (stall_dump_now / L + R + ZL + ZR): log/rex_stall.log");
+    REXLOG_INFO("[stall] thread dump on request (L + R + ZL + ZR): log/rex_stall.log");
     RexStallDumpNote("on request");
     // Each guest thread's guest call chain: its r1 (current while it waits in a kernel call: the import reads its
     // arguments from the context), then the back chain ([sp]) and each frame's saved lr ([back - 8]).

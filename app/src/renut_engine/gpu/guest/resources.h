@@ -97,6 +97,12 @@ const VertexDeclarationRecord *ShaderFetchDeclarationLocked(ShaderRecord &vs);
 // D3DVertexShader_Bind patched it (not hooked: the native D3D runs), for draws with no declaration set; nullptr
 // when the slot was never bound. Requires State().mutex.
 const VertexDeclarationRecord *GuestBoundDeclarationLocked(ShaderRecord &vs);
+// fnxf_xiii (2026-12-31, from fnxf_xiii_lr): the declaration set on the device, the game's own object (render/draw.cpp NativeDeclarationLocked reads those),
+// as it is when the draw is made: the game reuses such an object's memory. Interned by content (any thread); nullptr: none set, or not such an object.
+struct CapturedDeclaration;  // d3d/hooks/shader.cpp
+const CapturedDeclaration *CaptureNativeDeclaration(const u8 *device);
+// Its record (built once). Requires State().mutex.
+const VertexDeclarationRecord *CapturedDeclarationLocked(const CapturedDeclaration *captured, u32 va);
 
 // The shader's host object, building it on first call. nullptr if the shader
 // is missing from the cache or creation failed. Requires State().mutex.

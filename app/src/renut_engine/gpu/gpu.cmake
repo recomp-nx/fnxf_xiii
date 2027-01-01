@@ -190,6 +190,9 @@ function(renut_gpu_setup TARGET)
     renut_host_shader(${TARGET} upscale_bilinear_ps ps_6_0)  # fnxf_xiii (2026-10-25): filter 4
     renut_host_shader(${TARGET} fullscreen_vs vs_6_0)  # fnxf_xiii (2026-10-25): render/fsr1.cpp's RCAS pass
     # fnxf_xiii (2026-10-25): FSR 1 (AMD FidelityFX Super Resolution 1.0, MIT): EASU as the upscale's pixel shader.
+    # fnxf_xiii (2026-12-31, fnxf_xiii_fsr1_half): the two EASUs in packed half precision (uam's dk_h2op).
+    renut_host_shader(${TARGET} fsr1_easu_h_ps ps_6_0)
+    renut_host_shader(${TARGET} present_easu_h_ps ps_6_0)
     renut_host_shader(${TARGET} fsr1_easu_ps ps_6_0)
     renut_host_shader(${TARGET} fsr1_rcas_ps ps_6_0)  # render/fsr1.cpp
     # fnxf_xiii (2026-11-07): the scan-out upscaled to a 1920x1080 output (a 1280x720 scene docked on a 1080p TV).

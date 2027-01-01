@@ -28,6 +28,9 @@ extern "C" char *fake_heap_end;    // libnx: the heap's end (sbrk grows towards 
 extern "C" void *__malloc_av_[];
 extern "C" void __malloc_lock(struct _reent *);
 extern "C" void __malloc_unlock(struct _reent *);
+// fnxf_xiii (2026-12-02, LogHeapMap): where newlib's heap begins (its first sbrk; (char *)-1 before it), and libnx's.
+extern "C" char *__malloc_sbrk_base __attribute__((weak));
+extern "C" char *fake_heap_start;
 // fnxf_xiii (2026-10-26): the guest memory's backing, taken from the heap as the game commits (sdk/src/core/
 // guest_memory_switch.cpp; never given back).
 extern "C" size_t RexGmCommittedBytes(void);
@@ -53,6 +56,7 @@ REXCVAR_DECLARE(bool, log_diagnostics);  // fnxf_xiii (2026-10-24): sdk/src/syst
 #endif
 #if defined(__SWITCH__)
 #include "renut_engine/gpu/nx_shaders/thread_alloc.h"  // fnxf_xiii (2026-10-26): HeapSitesReport
+#include "renut_engine/gpu/nx_shaders/heap_walk.h"     // fnxf_xiii (2026-12-02): LogHeapMap
 #endif
 
 REXCVAR_DEFINE_DOUBLE(renut_memory_report, 30.0, "Nuts&Bolts/Debug",
@@ -138,7 +142,7 @@ Symbols &Syms() {
     s.why = "no " + path;
     return s;
   }
-  char line[512];
+  char line[640];
   uint32_t check = 0, check2 = 0;
   while (std::fgets(line, sizeof(line), f)) {
     char *end = nullptr;
@@ -202,6 +206,155 @@ unsigned long long HeapRoomBytes() {
   return uint64_t(keepcost) + (fake_heap_end > brk ? uint64_t(fake_heap_end - brk) : 0);
 #else
   return 0;
+#endif
+}
+
+// fnxf_xiii (2026-12-02, diagnostic: what a shader pre-pass leaves in the heap; nx_shaders/heap_walk.h). newlib's heap
+// as it is now, under 'when': its clusters of blocks (a free block of 16 MB or more parts two), the blocks in use
+// above the lowest cluster with their first bytes and, when they were tracked (HeapSitesTrackSmall), where they were
+// allocated; then the blocks under 256 KB tracked and still in use, by site. With log_diagnostics. The lines are
+// made with snprintf (one argument to the log: the same text whatever the log's own formatting).
+// The frames are addresses, never names: session 143's first map loaded the .sym for them (SymbolName), 3.8 MB put
+// into the heap being measured, at 91.7 MB, and the pool was then made above it. The head line's "LogHeapMap is at"
+// gives where the NRO is, and the .sym names them on the PC.
+#if defined(__SWITCH__)
+namespace {
+// fnxf_xiii (2026-12-02, session 147): LogHeapMap's megabytes and kilobytes as text without floating point. newlib's
+// printf of a %f goes through _dtoa_r, whose big numbers are heap blocks (_Balloc) kept for the thread from then
+// on: the map's own lines left three of them, and one of 48 bytes at 75.5 MB was the highest block in use before the
+// pool, which then began above it. 'unit_shift': 20 for MB, 10 for KB; the digits after the point are cut, not
+// rounded.
+struct FixedText {
+  char text[24];
+};
+FixedText Fixed(uint64_t bytes, unsigned unit_shift, unsigned decimals) {
+  uint64_t scale = 1;
+  for (unsigned i = 0; i < decimals; ++i)
+    scale *= 10;
+  const uint64_t whole = bytes >> unit_shift;
+  const uint64_t part = ((bytes & ((uint64_t(1) << unit_shift) - 1)) * scale) >> unit_shift;
+  FixedText out{};
+  std::snprintf(out.text, sizeof(out.text), "%llu.%0*llu", static_cast<unsigned long long>(whole), int(decimals),
+                static_cast<unsigned long long>(part));
+  return out;
+}
+FixedText Mb1(uint64_t bytes) { return Fixed(bytes, 20, 1); }
+FixedText Mb3(uint64_t bytes) { return Fixed(bytes, 20, 3); }
+FixedText Kb1(uint64_t bytes) { return Fixed(bytes, 10, 1); }
+
+// fnxf_xiii (2026-12-02, session 146's crash; nx_shaders/heap_walk.h): whether the heap's bytes at 'address' can be
+// read: a living thread's stack is a heap block whose pages have no access while libnx has them mapped as the stack.
+bool HeapBytesReadable(const void *address, size_t bytes) {
+  MemoryInfo info{};
+  u32 page = 0;
+  const u64 at = reinterpret_cast<u64>(address);
+  if (R_FAILED(svcQueryMemory(&info, &page, at)))
+    return false;
+  return (info.perm & Perm_R) != 0 && at + bytes <= info.addr + info.size;
+}
+}  // namespace
+#endif
+
+void LogHeapMap(const char *when) {
+#if defined(__SWITCH__)
+  constexpr uint32_t kClusters = 24, kStrays = 256, kSites = 128, kLowTail = 24;
+  static renut::nxs::HeapCluster clusters[kClusters];
+  static renut::nxs::HeapStray strays[kStrays];
+  static renut::nxs::HeapStray low_tail[kLowTail];  // fnxf_xiii (2026-12-02): the lowest cluster's last blocks in use
+  static renut::nxs::HeapSmallSite sites[kSites];
+  renut::nxs::HeapMapResult map{};
+  char *brk = static_cast<char *>(sbrk(0));
+  bool walked = false;
+  __malloc_lock(_REENT);
+  // (the symbol is a weak reference: a libc that keeps it to itself leaves libnx's start of the heap, where newlib's
+  // first chunk is unless something took memory with sbrk before the first malloc; the walk says when it is not.)
+  const char *heap_base = &__malloc_sbrk_base ? __malloc_sbrk_base : fake_heap_start;
+  if (heap_base && heap_base != reinterpret_cast<char *>(-1) && __malloc_av_[2]) {
+    const char *first = reinterpret_cast<const char *>((reinterpret_cast<uintptr_t>(heap_base) + 15) & ~uintptr_t(15));
+    map = renut::nxs::HeapWalk(first, __malloc_av_[2], fake_heap_start, uint64_t(16) << 20, clusters, kClusters,
+                               strays, kStrays, low_tail, kLowTail, HeapBytesReadable);
+    walked = true;
+  }
+  __malloc_unlock(_REENT);
+  char line[640];
+  if (!walked) {
+    std::snprintf(line, sizeof(line), "[heapmap] %s: the heap is not set up yet", when);
+    RGPU_INFO("{}", std::string(line));
+    return;
+  }
+  std::snprintf(line, sizeof(line),
+                "[heapmap] %s: %u clusters of blocks (no free block of 16 MB inside one)%s; top chunk at %s MB with "
+                "%s MB free, %s MB above it not taken yet; largest free block below the top %s MB; %u blocks in "
+                "use above the lowest cluster; LogHeapMap is at %lX",
+                when, map.clusters, map.ok ? "" : " (THE WALK STOPPED EARLY: not a chunk)", Mb1(map.top_offset).text,
+                Mb1(map.top_free).text, Mb1(fake_heap_end > brk ? uint64_t(fake_heap_end - brk) : 0).text,
+                Mb1(map.largest_hole).text,
+                map.strays, static_cast<unsigned long>(reinterpret_cast<uintptr_t>(&LogHeapMap)));
+  RGPU_INFO("{}", std::string(line));
+  for (uint32_t i = 0; i < map.clusters && i < kClusters; ++i) {
+    const renut::nxs::HeapCluster &c = clusters[i];
+    std::snprintf(line, sizeof(line),
+                  "[heapmap] %s: cluster %u at %s MB: %s MB long, %s MB in use in %u blocks, %u free blocks inside",
+                  when, i, Mb3(c.offset).text, Mb3(c.bytes).text, Mb3(c.used_bytes).text, c.used_chunks, c.free_chunks);
+    RGPU_INFO("{}", std::string(line));
+  }
+  // Each listed block: the lowest cluster's last ones (what the pool will begin above), then those above it.
+  for (uint32_t i = 0; i < map.low_tail + map.strays && i < map.low_tail + kStrays; ++i) {
+    const bool low = i < map.low_tail;
+    const renut::nxs::HeapStray &s = low ? low_tail[i] : strays[i - map.low_tail];
+    char hex[3 * sizeof(s.head) + 1], text[sizeof(s.head) + 1];
+    for (size_t k = 0; k < sizeof(s.head); ++k) {
+      std::snprintf(hex + 3 * k, 4, "%02X ", s.head[k]);
+      text[k] = s.head[k] >= 0x20 && s.head[k] < 0x7F ? char(s.head[k]) : '.';
+    }
+    text[sizeof(s.head)] = 0;
+    if (s.unreadable)
+      std::snprintf(text, sizeof(text), "%s", "not readable: a thread's stack");
+    char made[64 + 20 * renut::nxs::kHeapSiteFrames] = "not tracked";
+    uintptr_t frames[renut::nxs::kHeapSiteFrames] = {};
+    uint64_t size = 0;
+    if (renut::nxs::HeapSiteOf(fake_heap_start + s.offset + 16, frames, &size)) {
+      int at = std::snprintf(made, sizeof(made), "asked for %llu bytes at", static_cast<unsigned long long>(size));
+      for (unsigned f = 0; f < renut::nxs::kHeapSiteFrames; ++f)
+        if (frames[f])
+          at += std::snprintf(made + at, sizeof(made) - size_t(at), " %lX", static_cast<unsigned long>(frames[f]));
+    }
+    std::snprintf(line, sizeof(line), "[heapmap] %s: %s at %s MB: %llu bytes: %s|%s| %s", when,
+                  low ? "the lowest cluster ends with: in use" : "in use", Mb3(s.offset).text,
+                  static_cast<unsigned long long>(s.bytes), hex, text, made);
+    RGPU_INFO("{}", std::string(line));
+  }
+  if (map.strays > kStrays) {
+    std::snprintf(line, sizeof(line), "[heapmap] %s: and %u more blocks in use above the lowest cluster", when,
+                  map.strays - kStrays);
+    RGPU_INFO("{}", std::string(line));
+  }
+  uint64_t blocks = 0, bytes = 0;
+  bool overflowed = false;
+  const size_t found = renut::nxs::HeapSmallSurvivors(sites, kSites, &blocks, &bytes, &overflowed, /*with_large=*/true);
+  if (found || overflowed) {
+    std::snprintf(line, sizeof(line),
+                  "[heapmap] %s: tracked blocks still in use (of every size since their tracking began, of 256 KB and "
+                  "more since the start): %llu, %s KB, from %zu sites%s",
+                  when, static_cast<unsigned long long>(blocks), Kb1(bytes).text, found,
+                  overflowed ? " (THE TABLE FILLED: later ones are missing)" : "");
+    RGPU_INFO("{}", std::string(line));
+    for (size_t i = 0; i < found && i < kSites; ++i) {
+      const renut::nxs::HeapSmallSite &s = sites[i];
+      char where[20 * renut::nxs::kHeapSiteFrames + 1] = "";
+      int at = 0;
+      for (unsigned f = 0; f < renut::nxs::kHeapSiteFrames; ++f)
+        if (s.frames[f])
+          at += std::snprintf(where + at, sizeof(where) - size_t(at), " %lX", static_cast<unsigned long>(s.frames[f]));
+      std::snprintf(line, sizeof(line), "[heapmap] %s: site %zu: %u blocks, %s KB, between %s and %s MB, at%s",
+                    when, i + 1, s.count, Kb1(s.bytes).text,
+                    Mb3(uint64_t(s.lowest - reinterpret_cast<uintptr_t>(fake_heap_start))).text,
+                    Mb3(uint64_t(s.highest - reinterpret_cast<uintptr_t>(fake_heap_start))).text, where);
+      RGPU_INFO("{}", std::string(line));
+    }
+  }
+#else
+  (void)when;
 #endif
 }
 
@@ -311,9 +464,14 @@ void MaybeReportMemory() {
                       Mb(bytes), count, where);
           },
           &n, 40);
-      RGPU_INFO("Memory: heap blocks of 256 KB and more {:.0f} MB (made since the start; the sites above), the rest "
-                "{:.0f} MB (smaller blocks)",
-                Mb(big), Mb(mi.uordblks > big ? mi.uordblks - big : 0));
+      // fnxf_xiii (2026-11-30): the common pool is one block that is not among the sites (2026-12-01: made by
+      // PoolStart, which keeps it out of them): named apart (what it holds is the "common pool" line's), not left
+      // among the smaller blocks.
+      const uint64_t pool_bytes = uint64_t(renut::nxs::GetPoolStats().pieces) << 26;
+      const uint64_t rest = mi.uordblks > big ? mi.uordblks - big : 0;
+      RGPU_INFO("Memory: heap blocks of 256 KB and more {:.0f} MB (made since the start; the sites above), the common "
+                "pool {:.0f} MB, the rest {:.0f} MB (smaller blocks)",
+                Mb(big), Mb(pool_bytes), Mb(rest > pool_bytes ? rest - pool_bytes : 0));
     }
   }
 #endif
@@ -321,6 +479,21 @@ void MaybeReportMemory() {
             "which {} resolve targets {:.0f} MB), memexport {:.0f} MB",
             targets, Mb(target_bytes), ResolutionScale().Factor(), textures.textures, Mb(textures.bytes),
             textures.resolve_targets, Mb(textures.resolve_bytes), Mb(memexport));
+  {
+    // fnxf_xiii (2026-11-29): the shared region (nx_shaders/thread_alloc.h).
+    const renut::nxs::SmallRegionStats small = renut::nxs::GetSmallRegionStats();
+    if (small.bytes)
+      RGPU_INFO("Memory: shared region (small blocks, pipelines built ahead) {:.0f} of {:.0f} MB in use (at most {:.0f}; largest free piece {:.0f} MB), "
+                "{} allocations left to the heap when it was full",
+                Mb(small.used), Mb(small.bytes), Mb(small.peak), Mb(small.largest_free), small.fallbacks);
+    // fnxf_xiii (2026-11-30): the common pool the region's pieces come from (nx_shaders/thread_alloc.h).
+    const renut::nxs::PoolStats pool = renut::nxs::GetPoolStats();
+    if (pool.pieces)
+      RGPU_INFO("Memory: common pool {} pieces of 64 MB: {} free (fewest so far {}), shared region {}, image heap {}, "
+                "blocks {} (buffers, shader code, compiler chunks: {:.0f} MB in them, at most {:.0f}); {} pieces taken so far",
+                pool.pieces, pool.free, pool.fewest_free, pool.region, pool.images, pool.blocks, Mb(pool.block_bytes),
+                Mb(pool.block_peak_bytes), pool.takes);
+  }
   RGPU_INFO("Memory: host: upload rings {:.0f} MB, stream cache {:.0f} MB in a {:.0f} MB pool "
             "({} streams, {} index ranges), memexport readback {:.0f} MB, command buffers "
             "{:.0f} MB in {} ({} live) + {:.0f} MB in {} spare, shader cache {:.0f} MB, "

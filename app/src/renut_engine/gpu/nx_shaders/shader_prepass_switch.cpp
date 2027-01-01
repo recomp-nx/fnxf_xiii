@@ -5,6 +5,7 @@
 #include "renut_engine/gpu/nx_shaders/shader_prepass_switch.h"
 #include <rex/once.h>  // fnxf_xiii (2026-12-28, from mf2_nx)
 #include "renut_engine/gpu/nx_shaders/boot_menu_switch.h"
+#include "renut_engine/gpu/nx_shaders/container_cache.h"  // fnxf_xiii (2026-12-02): Close
 #include "renut_engine/gpu/nx_shaders/front_end_store.h"
 #include "renut_engine/gpu/nx_shaders/late_spec.h"
 #include "renut_engine/gpu/nx_shaders/nx_lock.h"
@@ -26,6 +27,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include "renut_engine/gpu/backend/memory_report.h"  // fnxf_xiii (2026-12-02): LogHeapMap
 #include "renut_engine/gpu/fnxf_xiii_renut_deko3d.h"
 #include "renut_engine/gpu/fnxf_xiii_renut_tuning.h"
 #include "renut_engine/gpu/nx_shaders/prepass_screen.h"
@@ -59,6 +61,12 @@ REXCVAR_DEFINE_BOOL(fnxf_xiii_diag_prepass_recompile, false, "Game/Diagnostics",
                     "changes the translation, and keeps none of it (the DKSH cache stays as it is): its memory over a "
                     "whole run")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// fnxf_xiii (2026-12-02): a share of them only, for a pre-pass of minutes with real work when every shader is compiled
+// already (the heap map's test, backend/memory_report.cpp LogHeapMap). The DKSH cache keeps what it has.
+REXCVAR_DEFINE_INT32(fnxf_xiii_diag_prepass_recompile_one_in, 0, "Game/Diagnostics",
+                     "Test (2026-12-02): the pre-pass compiles one variant in this many again (chosen by its key; 16: "
+                     "about 4,500 of 72,000) at every start, and the DKSH cache stays as it is. 0: off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // fnxf_xiii (2026-11-15, UamPaths below).
 REXCVAR_DEFINE_BOOL(fnxf_xiii_diag_uam_paths_check, false, "Game/Diagnostics",
                     "Test (2026-11-15): a pre-pass compile with a recorded uam flag set (fnxf_xiii_uam_paths.txt) is made a "
@@ -72,10 +80,6 @@ extern "C" NX_NORETURN void __libnx_exit(int rc);
 
 
 REXCVAR_DECLARE(bool, fnxf_xiii_deko3d_late_spec);
-
-namespace renut::gpu {
-std::string SymbolName(uintptr_t address);  // backend/memory_report.cpp (fnxf_xiii, 2026-11-11)
-}
 
 namespace renut::nxs {
 
@@ -294,7 +298,7 @@ static void ShowAppletModeError(const std::string &game_root) {
           u32 stride = 0;
           auto *pixels = static_cast<uint32_t *>(framebufferBegin(&fb, &stride));
           screen.Draw(pixels, stride / 4, text);
-          framebufferEnd(&fb);
+          sfb.End();
         }
         drawn = true;
       }
@@ -415,6 +419,18 @@ class UamPaths {
       std::fflush(file_);
     unflushed_ = 0;
   }
+  // fnxf_xiii (2026-12-02): the record out of memory at the pre-pass's end (its file closed: every line is on the
+  // card). One hash table node a compiled variant, made over the hours of the compiles all over the heap, and only
+  // the pre-pass reads it: 72,418 of them stayed in session 140.
+  void Close() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (file_)
+      std::fclose(file_);
+    file_ = nullptr;
+    unflushed_ = 0;
+    std::unordered_map<uint64_t, uint8_t>().swap(paths_);
+    std::string().swap(opened_);  // fnxf_xiii (2026-12-02, session 149's map): the opening's line too, 55 bytes it kept
+  }
   const std::string &Opened() const { return opened_; }
   std::atomic<uint64_t> known{0}, searched{0}, by_path[7] = {}, checked{0}, mismatched{0};
 
@@ -427,7 +443,7 @@ class UamPaths {
 };
 }  // namespace
 
-void RunSwitchShaderPrepass(const std::string &game_root) {
+void RunSwitchShaderPrepass(const std::string &game_root, const std::vector<std::string> &extra_roots) {
   if (!REXCVAR_GET(fnxf_xiii_shader_prepass))
     return;
 
@@ -435,6 +451,7 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
   static FILE *log_file = nullptr;
   PrepassConfig config;
   config.game_root = game_root;
+  config.extra_roots = extra_roots;  // fnxf_xiii (2026-11-20): the DLC packages
   config.store_path = fnxf_xiii::renut_gpu::ShaderDataPath("fnxf_xiii_shaders.bin").string();
   config.threads = std::clamp(REXCVAR_GET(fnxf_xiii_prepass_threads), 1, 12);
   config.cores = {0, 1, 2};
@@ -448,50 +465,36 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
     uam::compile(uam::Stage::Fragment, fs);
     ThreadAllocBegin();
   };
-  config.compile_thread_end = [] { ThreadAllocEnd(); };
+  // fnxf_xiii (2026-12-02): and the thread's compression contexts (ShaderStore::ReleaseThreadBuffers), which stayed
+  // in the heap after the thread.
+  config.compile_thread_end = [] {
+    ShaderStore::ReleaseThreadBuffers();
+    ThreadAllocEnd();
+  };
   // fnxf_xiii (2026-10-21): the scan threads' translations too (XenosRecomp's strings and maps, the trim's): newlib's
   // one malloc lock had the three threads waiting for each other, the cores idle.
   config.scan_thread_start = [] { ThreadAllocBegin(); };
-  config.scan_thread_end = [] { ThreadAllocEnd(); };
+  config.scan_thread_end = [] {
+    ShaderStore::ReleaseThreadBuffers();
+    ThreadAllocEnd();
+  };
   config.translate_scope = [](bool on) { ThreadAllocSetActive(on); };
   config.have_dksh = [](uint64_t key) {
     static std::atomic<int8_t> recompile_once_{-1};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
     const bool recompile = rex::OnceFlag(recompile_once_, [&] { return bool(REXCVAR_GET(fnxf_xiii_diag_prepass_recompile)); });  // fnxf_xiii (2026-11-08)
-    return !recompile && fnxf_xiii::renut_gpu::deko3d::CacheHas(key);
+    if (recompile)
+      return false;
+    // fnxf_xiii (2026-12-02): fnxf_xiii_diag_prepass_recompile_one_in: a variant the cache has counts as missing
+    // when its key is a multiple of it (the cache asked first, as always: its loading is this call's). Its compile's
+    // result then finds the key in the cache and is not stored a second time (CacheStore).
+    static std::atomic<uint64_t> one_in_once_{0};  // fnxf_xiii (2026-12-28, from mf2_nx): rex/once.h, no guard
+    const int one_in = rex::OnceValue<int>(one_in_once_, [&] { return REXCVAR_GET(fnxf_xiii_diag_prepass_recompile_one_in); });
+    const bool have = fnxf_xiii::renut_gpu::deko3d::CacheHas(key);
+    return have && !(one_in > 0 && key % uint64_t(one_in) == 0);
   };
   config.dksh_fast = [](uint64_t key) { return fnxf_xiii::renut_gpu::deko3d::CacheIsFast(key); };
   config.retry_failed = REXCVAR_GET(fnxf_xiii_prepass_retry_failed);
   config.compile_peak = [] { return ThreadAllocScopePeak(); };  // fnxf_xiii (2026-11-08)
-  // fnxf_xiii (2026-11-11): the process, newlib's heap and the slabs, then the largest heap sites (HeapSitesEnable:
-  // log_diagnostics), named from the NRO's .sym.
-  config.memory_report = [&config](const char *when) {
-    u64 used = 0, total = 0;
-    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
-    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
-    const struct mallinfo mi = mallinfo();
-    const ThreadAllocStats ts = GetThreadAllocStats();
-    config.log(fmt::format("memory {}: process {} of {} MB, newlib heap {} MB in use of {} MB (largest free {} MB), "
-                           "slabs {} ({} MB), large blocks {}, remote frees {}",
-                           when, used >> 20, total >> 20, size_t(mi.uordblks) >> 20, size_t(mi.arena) >> 20,
-                           size_t(mi.keepcost) >> 20, ts.slabs_live, ts.slab_bytes >> 20, ts.blocks_large,
-                           ts.frees_remote));
-    struct Ctx {
-      const PrepassConfig *config;
-      unsigned n;
-    } ctx{&config, 0};
-    const uint64_t big = HeapSitesReport(
-        [](uint64_t bytes, uint32_t count, const uintptr_t *frames, void *arg) {
-          Ctx &c = *static_cast<Ctx *>(arg);
-          std::string where;
-          for (unsigned i = 0; i < kHeapSiteFrames; ++i)
-            if (frames[i])
-              where += (where.empty() ? "" : " <- ") + renut::gpu::SymbolName(frames[i]);
-          c.config->log(fmt::format("memory: heap site {}: {} MB in {} blocks: {}", ++c.n, bytes >> 20, count, where));
-        },
-        &ctx, 12);
-    config.log(fmt::format("memory: heap blocks of 256 KB and more {} MB, the rest {} MB", big >> 20,
-                           size_t(mi.uordblks) > big ? (size_t(mi.uordblks) - big) >> 20 : 0));
-  };
   // fnxf_xiii (2026-10-21): the variants played (recorded by the renderer), and a release's whole play-through.
   config.variant_lists = {fnxf_xiii::renut_gpu::ShaderDataPath("fnxf_xiii_variants.txt").string(),
                           fnxf_xiii::renut_gpu::ShaderDataPath("fnxf_xiii_variants_release.txt").string()};
@@ -503,6 +506,8 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
   const int fsr3_modes = BootMenuFsr3Modes();
   if (fsr3_modes >= 0 && (fsr3_modes & 1))
     config.motion = true;
+  // and a page without FSR 3.1 its plain forms (with FSR 3.1 on they are otherwise left alone: PrepassConfig::plain).
+  config.plain = REXCVAR_GET(fnxf_xiii_fsr3) == 0 || (fsr3_modes >= 0 && (fsr3_modes & 2));
   config.store_dksh = [](uint64_t key, const std::vector<uint8_t> &dksh) {
     // fnxf_xiii (2026-11-08): the recompile test keeps the cache as it is (the same results, and 600 MB more on the
     // card otherwise).
@@ -575,11 +580,13 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
       const ThreadAllocStats ts = GetThreadAllocStats();
       config.log(fmt::format("compile: {} done; the last 100 in {:.1f} s ({:.0f} a minute): {:.0f} ms a shader, {:.0f} ms "
                              "of it on a core ({:.0f} % waiting); memory: process {} of {} MB, newlib heap {} MB in use "
-                             "of {} MB, slabs {} ({} MB), large blocks {}, remote frees {}",
+                             "of {} MB, slabs {} ({} MB), large blocks {}, remote frees {}; aligned to newlib: outside {}, "
+                             "above 4 KB {}, odd {}, large {} (largest alignment {}, {} bytes)",
                              n, window, window > 0 ? 6000.0 / window : 0.0, wall_ms, cpu_ms,
                              wall_ms > 0 ? 100.0 * (1.0 - cpu_ms / wall_ms) : 0.0, used >> 20, total >> 20,
                              size_t(mi.uordblks) >> 20, size_t(mi.arena) >> 20, ts.slabs_live, ts.slab_bytes >> 20,
-                             ts.blocks_large, ts.frees_remote));
+                             ts.blocks_large, ts.frees_remote, ts.align_inactive, ts.align_big, ts.align_odd,
+                             ts.align_large, ts.align_max, ts.align_max_size));
     }
     // fnxf_xiii (2026-10-21): per thread, every 50 of its compiles: where its time went (thread_waits.h). A core
     // below 100 % has a thread that waits; this says on what.
@@ -705,6 +712,15 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
     REXLOG_INFO("[prepass] nothing to do ({} shaders in the store)", ShaderStore::Get().Count());
     return;
   }
+  // fnxf_xiii (2026-12-02, diagnostic): from here to the pool's start, newlib's blocks of every size are tracked by
+  // where they are allocated (thread_alloc.h HeapSitesTrackSmall; with log_diagnostics, which has the sites on): what
+  // is made while this pre-pass runs and stays is then listed by site, with where its blocks lie, in the "[heapmap]"
+  // lines (backend/memory_report.cpp LogHeapMap). Session 143 began here too and its table (49,152 then) was full
+  // within a second, of the variant lists and the language pack; session 144 began at the first compile thread
+  // instead and so could not say whose blocks keep the heap's lowest cluster 78 MB long with 17 MB in use (~43 MB at
+  // a start with no pre-pass). The table holds 196,608 now.
+  if (REXCVAR_GET(log_diagnostics))
+    HeapSitesTrackSmall(true);
   // fnxf_xiii (2026-10-25): in log/, a new file each run (it was appended to).
   log_file = std::fopen(fnxf_xiii::renut_gpu::NextToExecutable("log/shader_prepass.log").string().c_str(), "w");
   config.log(fmt::format("---- shader pre-pass: game files {}, store {}", config.game_root, config.store_path));
@@ -865,7 +881,13 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
       u32 stride = 0;
       auto *pixels = static_cast<uint32_t *>(framebufferBegin(&fb, &stride));
       screen.Draw(pixels, stride / 4, text);
-      framebufferEnd(&fb);
+      // fnxf_xiii (2026-11-19): a frame the window would not take (ScreenFramebuffer::End): the framebuffer made
+      // again, a few times at most; the pre-pass goes on without its screen otherwise.
+      static int reopened = 0;
+      if (!sfb.End() && reopened++ < 3) {
+        sfb.Close();
+        have_fb = sfb.Open(hd);
+      }
     }
   }
   worker.join();
@@ -898,6 +920,31 @@ void RunSwitchShaderPrepass(const std::string &game_root) {
                          Clock(front_end_seconds), front_ends,
                          front_ends ? front_end_seconds * 1000.0 * config.threads / front_ends : 0.0,
                          progress.front_end_failed.load(), progress.stored.load(), progress.compile_failed.load()));
+  // fnxf_xiii (2026-12-02): what the pre-pass built goes, so the game starts with the heap whole (the user: the
+  // pre-pass has the whole heap, frees it, then the game takes its own). Session 140: the pre-pass left ~1,280 MB
+  // free inside the 1,376 MB it had used and no piece of 86 MB among them, and the game's own memory found no room.
+  // Everything here is on the card and is loaded again by whoever uses it next, as at a start with nothing to
+  // compile: the compiler's flag-set record, the front ends' index, the containers' index, the shader store, the DKSH
+  // cache. Then the compiler's process-wide tables (Mesa's types and built-in functions: uam::shutdown; the
+  // renderer's compile thread sets the compiler up again and builds its own). Only after a pre-pass that ran: one
+  // with nothing to do returned above with what the start check loaded, low in a heap nothing else had used.
+  if (!leaving) {
+    if (REXCVAR_GET(log_diagnostics))
+      renut::gpu::LogHeapMap("pre-pass over, its tables still open");
+    const ThreadAllocStats before = GetThreadAllocStats();
+    UamPaths::Get().Close();
+    FrontEndStore::Get().Close();
+    ContainerCache::Get().Close();
+    ShaderStore::Get().Close();
+    fnxf_xiii::renut_gpu::deko3d::UnloadShaderCache();
+    uam::shutdown();
+    const ThreadAllocStats after = GetThreadAllocStats();
+    config.log(fmt::format("after the pre-pass: its tables closed (flag sets, front ends, containers, shader store, DKSH "
+                           "cache) and the compiler's freed; compile threads' slabs still holding blocks: {} before, "
+                           "{} now", before.slabs_live, after.slabs_live));
+    if (REXCVAR_GET(log_diagnostics))
+      renut::gpu::LogHeapMap("pre-pass over, its tables closed");
+  }
   sfb.Close();
   if (pl)
     plExit();

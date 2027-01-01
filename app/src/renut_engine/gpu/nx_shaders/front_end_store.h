@@ -45,6 +45,9 @@ class FrontEndStore {
   void Add(uint64_t key, const std::vector<uint8_t> &bytes);
   void AddFailure(uint64_t key);
   void Sync();
+  // fnxf_xiii (2026-12-02): out of memory, everything written first (the files closed, the index and the batch buffers
+  // freed); Open() loads it again. For the shader pre-pass's end (ShaderStore::Close). Only while nobody uses it.
+  void Close();
   // The entry's bytes (one card read and a decompression), false when there is none.
   bool Read(uint64_t key, std::vector<uint8_t> &out);
 
