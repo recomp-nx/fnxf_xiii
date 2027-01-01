@@ -1139,4 +1139,78 @@ extern "C" REX_FUNC(sub_82796090) {  // (heap, block)
   else
     __imp__sub_82796090(ctx, base);
 }
+// The game's pools of blocks it can move (textures and render targets: tables 82120938, 82120D60, 82120510; fnxf_xiii_mover_diag.cpp moves them, in
+// the update's last run). Each block has a list of its owners, who are told its new address (82798A78), and its entries come from lists of all
+// threads. A job of the drawing (8272BCE8: a picture made anew) gives blocks back and becomes an owner: on its copy of those lists, which was old
+// where a block had been given out again since the split, it put the first window's out of order, and the next move called an owner that was none
+// (the cutscene after the prologue, always in the profiling build, 2027-01-01). Every function here takes the pool's own lock: on the first window.
+enum class Brings { kNothing, kOwner, kBlock };  // what it gives back, which the drawing's copy needs as it is
+void BringMovable(uint8_t *base, uint32_t info, int depth) {
+  const uint8_t *const real = rex::split::Real(base);
+  BringBlock(base, info, 80);
+  if (depth == 0 || !rex::split::Private(info) || !rex::split::Private(info + 79))
+    return;
+  // (the block it is a part of, or the one under it: by their tables, at + 0 and + 4)
+  for (const uint32_t at : {40u, 44u, 48u}) {
+    const uint32_t other = Word(real, info + at);
+    if ((other & 3) || other == info || other == info + 4 || !rex::split::Private(other))
+      continue;
+    const uint32_t table = Word(real, other);
+    if (table == 0x82120920u || table == 0x82120DDCu || table == 0x8212058Cu)
+      BringMovable(base, other, depth - 1);
+    else if (table == 0x821208ECu || table == 0x82120DA8u || table == 0x82120558u)
+      BringMovable(base, other - 4, depth - 1);
+  }
+}
+void FnxfSplitMovable(PPCFunc *function, PPCContext &ctx, uint8_t *base, Brings brings) {
+  if (!rex::split::Second(base)) {
+    function(ctx, base);
+    return;
+  }
+  OnFirst(function, ctx, base);
+  const uint32_t given = ctx.r3.u32;
+  if (!given || brings == Brings::kNothing)
+    return;
+  if (brings == Brings::kOwner)
+    BringBlock(base, given, 20);
+  else
+    BringMovable(base, given - 4, 2);
+}
+void FnxfSplitMovableBlock(PPCFunc *function, PPCContext &ctx, uint8_t *base) { FnxfSplitMovable(function, ctx, base, Brings::kBlock); }
+void FnxfSplitMovablePlain(PPCFunc *function, PPCContext &ctx, uint8_t *base) { FnxfSplitMovable(function, ctx, base, Brings::kNothing); }
+#define FNXF_SPLIT_MOVABLE(addr, brings)  \
+  REX_EXTERN(__imp__sub_##addr);          \
+  extern "C" REX_FUNC(sub_##addr) { FnxfSplitMovable(__imp__sub_##addr, ctx, base, Brings::brings); }
+FNXF_SPLIT_MOVABLE(827993B0, kNothing)
+FNXF_SPLIT_MOVABLE(82799488, kNothing)
+FNXF_SPLIT_MOVABLE(82799690, kNothing)
+FNXF_SPLIT_MOVABLE(82799888, kNothing)
+FNXF_SPLIT_MOVABLE(8279B560, kNothing)
+FNXF_SPLIT_MOVABLE(8279B630, kNothing)
+FNXF_SPLIT_MOVABLE(8279B6E0, kNothing)
+FNXF_SPLIT_MOVABLE(8279B788, kNothing)
+FNXF_SPLIT_MOVABLE(8279B9E0, kNothing)
+FNXF_SPLIT_MOVABLE(82797C50, kNothing)
+FNXF_SPLIT_MOVABLE(82797528, kNothing)
+FNXF_SPLIT_MOVABLE(82796F20, kNothing)
+FNXF_SPLIT_MOVABLE(82797018, kNothing)
+FNXF_SPLIT_MOVABLE(82796CE8, kNothing)
+FNXF_SPLIT_MOVABLE(8279C0B8, kNothing)
+FNXF_SPLIT_MOVABLE(8279C390, kNothing)
+FNXF_SPLIT_MOVABLE(8279C478, kNothing)
+FNXF_SPLIT_MOVABLE(82799190, kNothing)
+FNXF_SPLIT_MOVABLE(8279AB88, kNothing)
+FNXF_SPLIT_MOVABLE(82796878, kNothing)
+FNXF_SPLIT_MOVABLE(82797270, kNothing)
+FNXF_SPLIT_MOVABLE(82799780, kOwner)
+FNXF_SPLIT_MOVABLE(8279BE28, kOwner)
+FNXF_SPLIT_MOVABLE(827979E8, kOwner)
+FNXF_SPLIT_MOVABLE(82799550, kBlock)
+FNXF_SPLIT_MOVABLE(8279BD40, kBlock)
+FNXF_SPLIT_MOVABLE(8279BF68, kBlock)
+FNXF_SPLIT_MOVABLE(827978D8, kBlock)
+FNXF_SPLIT_MOVABLE(82797B68, kBlock)
+FNXF_SPLIT_MOVABLE(8279C600, kBlock)
+FNXF_SPLIT_MOVABLE(8279CA40, kBlock)
+// (82799A88 and 82799E38, which gives and takes a block: fnxf_xiii_render_resolution.cpp)
 #endif

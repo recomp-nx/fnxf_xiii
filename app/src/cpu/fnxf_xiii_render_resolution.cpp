@@ -159,10 +159,17 @@ uint64_t g_pool_used = 0, g_pool_peak = 0, g_pool_failed = 0, g_pool_largest_fai
 
 REX_EXTERN(__imp__sub_82799A88);
 REX_EXTERN(__imp__sub_82799E38);
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+void FnxfSplitMovableBlock(PPCFunc *function, PPCContext &ctx, uint8_t *base);  // fnxf_xiii_split.cpp: from the drawing thread on the first window
+void FnxfSplitMovablePlain(PPCFunc *function, PPCContext &ctx, uint8_t *base);
+#else
+inline void FnxfSplitMovableBlock(PPCFunc *function, PPCContext &ctx, uint8_t *base) { function(ctx, base); }
+inline void FnxfSplitMovablePlain(PPCFunc *function, PPCContext &ctx, uint8_t *base) { function(ctx, base); }
+#endif
 
 extern "C" REX_FUNC(sub_82799A88) {
   const uint32_t heap = ctx.r3.u32, size = ctx.r4.u32;
-  __imp__sub_82799A88(ctx, base);
+  FnxfSplitMovableBlock(__imp__sub_82799A88, ctx, base);
   if (heap != Load(base, 0x82C03910u))
     return;
   const uint32_t block = ctx.r3.u32;
@@ -190,7 +197,7 @@ extern "C" REX_FUNC(sub_82799E38) {
       g_pool_blocks.erase(it);
     }
   }
-  __imp__sub_82799E38(ctx, base);
+  FnxfSplitMovablePlain(__imp__sub_82799E38, ctx, base);
 }
 
 namespace {
