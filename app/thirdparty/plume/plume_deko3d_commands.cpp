@@ -234,6 +234,9 @@ namespace plume {
         graphicsPipeline = nullptr;
         computePipeline = nullptr;
         boundStateHash = 0;
+        drawnPipeline = nullptr;  // fnxf_xiii (2026-12-30, from tw2de)
+        nextRepeats = false;
+        meshStream = {0, 0};
         boundShaders[0] = boundShaders[1] = boundShaders[2] = nullptr;
         std::fill(std::begin(boundGroups), std::end(boundGroups), 0);
         extraWriteMask = 0;
@@ -545,12 +548,31 @@ namespace plume {
         if (!graphicsPipeline || !graphicsPipeline->valid || !indexAddress)
             return;
         flushDescriptorInvalidate();
-        bindGraphicsBuffers();
-        if (graphicsPipeline->boundTextures)
-            bindTextures();
+        const bool repeats = nextRepeats && drawnPipeline == graphicsPipeline;
+        nextRepeats = false;
+        if (!repeats) {
+            bindGraphicsBuffers();
+            if (graphicsPipeline->boundTextures)
+                bindTextures();
+            drawnPipeline = graphicsPipeline;
+        }
         beforeWork();
         dkCmdBufDrawIndexed(cmd, graphicsPipeline->primitive, indexCount, instanceCount, startIndex, baseVertex, startInstance);
         ++statDraws;
+    }
+
+    void Deko3DDrawMesh(RenderCommandList *commandList, const Deko3DMesh &mesh) {
+        Deko3DCommandList *cl = static_cast<Deko3DCommandList *>(commandList);
+        const Deko3DBuffer *b = static_cast<const Deko3DBuffer *>(mesh.stream.buffer.ref);
+        const DkBufExtents e = (b && b->block) ? DkBufExtents{b->gpu + mesh.stream.buffer.offset, std::max<uint32_t>(mesh.stream.size, 4)}
+                                               : DkBufExtents{cl->device->zeroAddr, Deko3DDevice::ZeroSize};
+        if (e.addr != cl->meshStream.addr || e.size != cl->meshStream.size) {
+            dkCmdBufBindVtxBuffers(cl->cmd, 0, &e, 1);
+            cl->meshStream = e;
+        }
+        cl->Deko3DCommandList::setIndexBuffer(&mesh.indices);
+        cl->nextRepeats = mesh.repeats;
+        cl->Deko3DCommandList::drawIndexedInstanced(mesh.indexCount, mesh.instanceCount, 0, 0, 0);
     }
 
     void Deko3DCommandList::setPipeline(const RenderPipeline *pipeline) {
@@ -812,6 +834,8 @@ namespace plume {
             extents[i] = (b && b->block) ? DkBufExtents{b->gpu + views[i].buffer.offset, std::max<uint32_t>(views[i].size, 4)}
                                          : DkBufExtents{device->zeroAddr, Deko3DDevice::ZeroSize};
         }
+        if (startSlot == 0)
+            meshStream = {0, 0};
         if (count)
             dkCmdBufBindVtxBuffers(cmd, startSlot, extents, count);
     }
@@ -1183,6 +1207,21 @@ namespace plume {
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, dkMemBlockGetGpuAddr(pool->block) + uint64_t(queryIndex) * 16);
     }
 
+    // fnxf_xiii (2026-11-18): the samples-passed counter (depth and stencil tests), for the game's occlusion
+    // queries.
+    void Deko3DCommandList::writeSamplesPassed(const RenderQueryPool *queryPool, uint32_t queryIndex) {
+        const Deko3DQueryPool *pool = static_cast<const Deko3DQueryPool *>(queryPool);
+        if (!pool || !pool->block || queryIndex >= pool->results.size())
+            return;
+        beforeWork();
+        dkCmdBufReportCounter(cmd, DkCounter_SamplesPassed, dkMemBlockGetGpuAddr(pool->block) + uint64_t(queryIndex) * 16);
+    }
+
+    const volatile uint64_t *Deko3DQueryReports(const RenderQueryPool *queryPool) {
+        const Deko3DQueryPool *pool = static_cast<const Deko3DQueryPool *>(queryPool);
+        return pool && pool->block ? static_cast<const volatile uint64_t *>(dkMemBlockGetCpuAddr(pool->block)) : nullptr;
+    }
+
     void Deko3DCommandList::setBlendConstant(const float rgba[4]) {
         if (memcmp(blendConstant, rgba, sizeof(blendConstant)) == 0)
             return;
@@ -1241,6 +1280,7 @@ namespace plume {
             cl->graphicsUbo[slot] = e;
             cl->graphicsUboValid |= 1u << slot;
             cl->uboBoundStages[slot] = 0;
+            cl->drawnPipeline = nullptr;  // fnxf_xiii (2026-12-30, from tw2de)
         }
         return true;
     }
@@ -1351,6 +1391,20 @@ namespace plume {
         if (!commandList)
             return false;
         static_cast<Deko3DCommandList *>(commandList)->setBlendConstant(rgba);
+        return true;
+    }
+
+    bool Deko3DPipelineValid(const RenderPipeline *pipeline) {
+        const auto *base = static_cast<const Deko3DPipeline *>(pipeline);
+        if (!base || base->type != Deko3DPipeline::Type::Graphics)
+            return false;
+        return static_cast<const Deko3DGraphicsPipeline *>(base)->valid;
+    }
+
+    bool Deko3DInvalidateZcull(RenderCommandList *commandList, const RenderTexture *depthTarget) {
+        if (!commandList || !depthTarget)
+            return false;
+        static_cast<Deko3DCommandList *>(commandList)->invalidateZcullAfterCopy(static_cast<const Deko3DTexture *>(depthTarget));
         return true;
     }
 
@@ -1482,13 +1536,17 @@ namespace plume {
         resize();
     }
 
+    }  // namespace plume
+    extern "C" void RexSwitchPerfPresentQuiesce(NWindow *nw);  // sdk/src/ui/switch_perf.cpp
+    namespace plume {
+
     Deko3DSwapChain::~Deko3DSwapChain() { destroy(); }
 
     void Deko3DSwapChain::destroy() {
         if (!swapchain)
             return;
         dkQueueWaitIdle(device->queue);
-        // fnxf_xiii (2026-12-28, fnxf_xiii_async_present): the buffer dequeued ahead goes back first (libnx does
+        // fnxf_xiii (2026-11-18, fnxf_xiii_async_present): the buffer dequeued ahead goes back first (libnx does
         // not release the window's buffers while one is dequeued).
         RexSwitchPerfPresentQuiesce(desc.renderWindow ? desc.renderWindow : nwindowGetDefault());
         dkSwapchainDestroy(swapchain);

@@ -349,6 +349,7 @@ TargetGM107::getLatency(const Instruction *insn) const
    case OP_VOTE:
    case OP_XOR:
    case OP_XMAD:
+   case OP_H2: // fnxf_xiii (2026-12-11): ultimate base uam patch 15: HADD2/HMUL2/HFMA2/HSET2, the fixed latency of FFMA
       if (insn->dType != TYPE_F64)
          return 6;
       break;

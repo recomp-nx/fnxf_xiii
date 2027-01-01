@@ -199,6 +199,7 @@ const char *operationStr[OP_LAST + 1] =
    "shfl",
    "vote",
    "bufq",
+   "h2", // fnxf_xiii (2026-12-11): ultimate base uam patch 15
    "(invalid)"
 };
 
