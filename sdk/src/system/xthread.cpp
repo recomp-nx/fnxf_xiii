@@ -76,7 +76,10 @@ REXCVAR_DEFINE_BOOL(ignore_thread_affinities, true, "Kernel",
 // 2026-10-25 later: the vfx threads on cores 0-2 (mask 7): the main thread waits for them at their barrier, so core 0 is
 // free then; their waits for each other inside a round 130 -> 50-60 us, a round ~1.06 -> ~0.7-0.87 ms, the main
 // thread's wait for them ~0.2 ms less a call (walk and fight, [syncwait]).
-REXCVAR_DEFINE_STRING(switch_guest_thread_cores, "829E0338:4,82795650:6,82793F78:7", "Kernel",
+// 2027-01-01, with the split (as in FNXF XIII-LR and FNXF XIII-2): the game's sound mixing (829E0338) on cores 0 and 1 at 0x30. On core 2 alone it
+// was behind the drawing thread (0x3A) and the sound crackled. The job workers (82795650) on core 0 too: the main thread waits for them, and core 2
+// is half the drawing's: Archylte Steppe 32.7 and 31.6 -> 35.3 and 35.0 fps.
+REXCVAR_DEFINE_STRING(switch_guest_thread_cores, "829E0338:3:30,82795650:7,82793F78:7", "Kernel",
                       "Switch: cores of guest threads by entry point, \"ENTRY:MASK,...\" in hex (see the log's [threads] "
                       "lines); empty: as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -84,7 +87,9 @@ REXCVAR_DEFINE_STRING(switch_guest_thread_cores, "829E0338:4,82795650:6,82793F78
 // and had every core (mask 7): woken on the main thread's core 0, they preempted it for as long as they decoded. The XMA
 // Decoder took 30-32% of a core in effect-heavy fights (2026-10-28 profile), where the main thread's jobs each took
 // ~40% longer than outside fights for the same work. Now cores 1 and 2 (1 preferred: the render thread's, idle ~80%).
-REXCVAR_DEFINE_INT32(switch_audio_thread_cores, 6, "Kernel",
+// 2027-01-01: core 1 alone: core 2 is the drawing thread's (the split).
+REXCVAR_DECLARE(bool, fnxf_xiii_split);  // sdk/src/core/memory_switch.cpp
+REXCVAR_DEFINE_INT32(switch_audio_thread_cores, 2, "Kernel",
                      "Switch: core mask of the XMA Decoder and Audio Worker threads (bit n = core n; 7 = all three, "
                      "as before; 0 = leave as created)")
     .range(0, 7)
@@ -1729,9 +1734,11 @@ extern "C" uint32_t RexSetGuestThreadCoreLayout(int main_core, uint32_t others_m
   // fnxf_xiii (2026-10-24): the thread pinned alone is the caller (the one that calls Swap, which the CPU profiler's
   // "main" is), not the module's main thread: in the game the two may differ (RexGuestLayoutCallerIsMain says).
   XThread* const caller = XThread::GetCurrentThread();
+  // 2027-01-01 (fnxf_xiii_split, from FNXF XIII-2): the caller can be the drawing thread: the module's main thread is the one to have the core.
+  const bool split = REXCVAR_GET(fnxf_xiii_split);
   for (auto& thread : kernel->object_table()->GetObjectsByType<XThread>()) {
     if (!thread || !thread->is_guest_thread() || !thread->thread()) continue;
-    if (thread.get() == caller) {
+    if (split ? thread->main_thread() : thread.get() == caller) {
       g_layout_caller_is_main.store(thread->main_thread(), std::memory_order_relaxed);
       thread->thread()->set_affinity_mask(uint64_t(1) << main_core);
     } else if (const uint32_t own = rex::system::GuestThreadCoresFor(thread->creation_params()->start_address)) {

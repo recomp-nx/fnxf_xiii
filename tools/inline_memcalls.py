@@ -59,6 +59,7 @@ template <uint32_t N>
   REX_STORE_U64(ctx.r1.u32 - 8, ctx.r3.u64);                // std r3,-8(r1), the original's first instruction
   rex::ppc::CopyConst<N>(REX_RAW_ADDR(dst), REX_RAW_ADDR(src));
   REX_CARD(dst);  // the store card of the first byte's page (N <= 256: two pages at most, and Renut reads a card with the page before's)
+  REX_THROUGH(dst, N);  // (rex/ppc/split.h)
   return true;
 }
 template <uint32_t N>
@@ -67,6 +68,7 @@ template <uint32_t N>
   if (!rex::ppc::PlainRange<N>(dst)) return false;
   __builtin_memset(REX_RAW_ADDR(dst), int(ctx.r4.u32 & 0xFF), N);
   REX_CARD(dst);
+  REX_THROUGH(dst, N);
   return true;
 }
 #define REX_MEMCPY_CONST(n, call) do { if (!RexMemcpyConst<n>(ctx, base)) { call; } } while (0)

@@ -53,6 +53,7 @@ import sys
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 PASSES = [# fnxf_xiii (2026-12-23, from FNXF XIII-LR): the late passes' own forms out first, so every other pass sees the generator's
           # statements (each puts its forms back at the end, below)
+          'split_stores.py --restore',  # fnxf_xiii (2027-01-01, from FNXF XIII-2): last in, first out
           'inline_leaves.py --restore',
           'interlocked.py --restore', 'byte_loops.py --restore', 'vec_unaligned_loads.py --restore',
           'dead_lr_stores.py --restore',  # fnxf_xiii (2026-12-19, from mf2_nx): the other passes see the generator's return-address stores
@@ -77,6 +78,7 @@ PASSES = [# fnxf_xiii (2026-12-23, from FNXF XIII-LR): the late passes' own form
           # byte loops (strcmp, strlen, memcmp, copies) eight bytes at a time, the interlocked loops (lwarx; addi; stwcx.) as
           # one exclusive pair. RENUT_VEC_UNALIGNED=0, FNXF_XIII_BYTE_LOOPS=0, FNXF_XIII_INTERLOCKED=0 in the environment leave them out.
           'vec_unaligned_loads.py', 'byte_loops.py', 'interlocked.py',
+          'split_stores.py',  # fnxf_xiii (2027-01-01, from FNXF XIII-2): the state's record (rex/ppc/split.h)
           # fnxf_xiii (2026-12-23, from FNXF XIII-LR): the prefetch rules of app/config/prefetch_ahead.txt at their guest loads;
           # last, on the statements as the build compiles them. FNXF_XIII_PREFETCH_AHEAD=0 in the environment leaves them
           # out (CMake FNXF_XIII_PREFETCH_AHEAD OFF compiles them to nothing).

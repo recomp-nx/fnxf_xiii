@@ -19,6 +19,7 @@
 
 #include <rex/memory/utils.h>
 #include <rex/ppc/func.h>  // PPCFunc type
+#include <rex/ppc/split.h>  // fnxf_xiii (2026-12-27)
 #include <rex/system/mmio_handler.h>
 #include <rex/thread/mutex.h>
 
@@ -74,6 +75,9 @@ inline void MarkStoreCardsAt(u8* cards, u32 guest_address, u32 length) noexcept 
   const uint64_t end = uint64_t(guest_address) + length - 1;
   const u32 last = end > 0xFFFFFFFFull ? 0xFFFFFu : u32(end >> 12);
   for (u32 page = guest_address >> 12; page <= last; ++page) cards[page] = 0;
+#if defined(REX_SPLIT)
+  if (split::Second(cards)) [[unlikely]] RexSplitThrough(cards, guest_address, length);  // fnxf_xiii (2026-12-27): rex/ppc/split.h
+#endif
 }
 
 #if !REX_PLATFORM_SWITCH
@@ -93,6 +97,14 @@ inline void MarkStoreCards(u32 guest_address, u32 length) noexcept {
 inline void MarkStoreCardsHost(const void* host, size_t length) noexcept {
   u8* cards = g_store_cards;
   if (!cards || !length) return;
+#if defined(REX_SPLIT)
+  if (split::Second(host)) [[unlikely]] {  // fnxf_xiii (2026-12-27): the drawing's copy (rex/ppc/split.h)
+    cards = reinterpret_cast<u8*>(reinterpret_cast<uintptr_t>(cards) | (uintptr_t(1) << split::kWindowBit));
+    const uint64_t at = uint64_t(reinterpret_cast<const u8*>(host) - cards);
+    if (at < 0x100000000ull) MarkStoreCardsAt(cards, u32(at), u32(length));
+    return;
+  }
+#endif
   const uint64_t offset = uint64_t(reinterpret_cast<const u8*>(host) - cards);
   if (offset >= 0x100000000ull) return;
   u32 guest = u32(offset);

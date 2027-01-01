@@ -211,6 +211,8 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
               buffer_physical_heap->TriggerCallbacks(
                   rex::thread::global_critical_region::AcquireDirect(), buffer_guest_address,
                   buffer_length, true, true);
+            } else {
+              rex::memory::MarkStoreCards(buffer_guest_address, uint32_t(bytes_read));  // fnxf_xiii (2026-12-27): as a guest store (the split)
             }
 
             if (byte_offset) {

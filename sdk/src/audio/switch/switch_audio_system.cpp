@@ -365,6 +365,9 @@ void SwitchAudioSystem::PumpTick() {
 }
 
 void SwitchAudioSystem::OutputThreadMain() {
+  // fnxf_xiii (2027-01-01, from FNXF XIII-2): on cores 1 and 2. Created on core 0, it ran above the game's main thread there (0x2B against 0x3B).
+  if (R_FAILED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, 0x6)))
+    REXLOG_WARN("SwitchAudioSystem: the output thread stays on core 0");
   Output& output = *output_;
   for (size_t i = 0; i < kBufferCount; ++i) {
     FillAndAppend(i);

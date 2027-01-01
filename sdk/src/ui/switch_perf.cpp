@@ -1498,6 +1498,9 @@ Result __wrap_nwindowDequeueBuffer(NWindow* nw, s32* out_slot, NvMultiFence* out
 // whole run) lay among what the pre-pass built and freed, at 68.6 MB in session 145. Released before the game's
 // window exists: the game's first queue call decides and starts it, as at a start that showed neither screen.
 void RexSwitchPerfAsyncPresentHold(int hold) { g_async_hold.store(hold, std::memory_order_release); }
+// fnxf_xiii (2026-12-27): the helper's state for the app's log (0 not decided yet, 1 it runs, -1 off); this library has
+// no logging of its own (app/src/renut_engine/gpu/fnxf_xiii_renut_tuning.cpp logs it once).
+int RexSwitchPerfAsyncPresentState() { return g_async.state.load(std::memory_order_acquire); }
 
 void RexSwitchPerfPresentQuiesce(NWindow* nw) {
   AsyncPresent& a = g_async;

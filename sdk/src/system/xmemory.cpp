@@ -508,6 +508,9 @@ VirtualHeap* Memory::GetPhysicalHeap() {
 }
 
 uint32_t Memory::HostToGuestVirtual(const void* host_address) const {
+#if defined(REX_SPLIT)
+  host_address = split::Real(host_address);  // fnxf_xiii (2026-12-27): either window (rex/ppc/split.h)
+#endif
   size_t virtual_address =
       reinterpret_cast<size_t>(host_address) - reinterpret_cast<size_t>(virtual_membase_);
   uint32_t vE0000000_host_offset = heaps_.vE0000000.host_address_offset();

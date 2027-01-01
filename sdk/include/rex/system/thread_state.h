@@ -33,6 +33,10 @@ class ThreadState {
   static ThreadState* Get();
   static uint32_t GetThreadID();
 
+  // fnxf_xiii (2026-12-27): the window this thread's guest code runs on when it is not the first one (rex/ppc/split.h): host code
+  // that calls the game from this thread keeps to it.
+  uint8_t* window = nullptr;
+
  private:
   memory::Memory* memory_;
 

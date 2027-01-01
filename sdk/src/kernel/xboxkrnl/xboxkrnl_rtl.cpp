@@ -22,6 +22,10 @@
 #include <rex/kernel/xboxkrnl/threading.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
+#include <rex/ppc/split_locks.h>
+#if defined(__SWITCH__)
+#include <switch/arm/counter.h>
+#endif
 #include <rex/types.h>
 #include <rex/string.h>
 #include <rex/system/kernel_state.h>
@@ -426,6 +430,34 @@ inline uint32_t CriticalSectionOwner(PPCContext& ctx, uint8_t* base) {
 }  // namespace
 
 // default_spin: the tries for a section initialised without a spin count (kernel_critsec_spin).
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+// rex/ppc/split_locks.h: the main thread has it and stands still: entered once more in its name (RtlLeaveCriticalSection takes that back).
+static bool SplitLend(X_RTL_CRITICAL_SECTION* cs, uint64_t waited) {
+  const auto mains = [cs] {
+    asm volatile("" ::: "memory");
+    return cs->owning_thread == g_rex_split_main;
+  };
+  if (!mains() || !RexSplitMayEnter(waited)) return false;
+  if (!mains()) {
+    RexSplitReturned();
+    return false;
+  }
+  rex::thread::atomic_inc(&cs->lock_count);
+  cs->recursion_count++;
+  return true;
+}
+// The drawing thread waits here, never in the kernel's queue.
+static void SplitEnter(X_RTL_CRITICAL_SECTION* cs, uint32_t cur_thread) {
+  const uint64_t start = armGetSystemTick();
+  while (!rex::thread::atomic_cas(-1, 0, &cs->lock_count)) {
+    if (SplitLend(cs, armTicksToNs(armGetSystemTick() - start))) return;
+    RexSplitWantWait(cs);
+  }
+  cs->owning_thread = cur_thread;
+  cs->recursion_count = 1;
+}
+#endif
+
 static void xeEnterCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t cur_thread, uint32_t default_spin) {
   REX_SYS_CENSUS(rex::syscount::kCensusCritSecEnter, 1);
   uint32_t spin_count = cs->header.absolute * 256;
@@ -457,11 +489,22 @@ static void xeEnterCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t cur_thre
 #endif
   }
 
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+  const int role = RexSplitRole();
+  if (role == 1) {
+    SplitEnter(cs, cur_thread);
+    return;
+  }
+  if (role == 2) RexSplitStands(true);
+#endif
   if (rex::thread::atomic_inc(&cs->lock_count) != 0) {
     // Create a full waiter.
     REX_SYS_COUNT(rex::syscount::kCritSecWait, 1);
     xeKeWaitForSingleObject(reinterpret_cast<void*>(cs), 8, 0, 0, nullptr);
   }
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+  if (role == 2) RexSplitStands(false);
+#endif
 
   assert_true(cs->owning_thread == 0);
   cs->owning_thread = cur_thread;
@@ -488,6 +531,9 @@ static uint32_t xeTryEnterCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t t
     return 1;
   }
 
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+  if (RexSplitRole() == 1 && SplitLend(cs, 0)) return 1;
+#endif
   // Failed to acquire lock.
   return 0;
 }
@@ -518,6 +564,9 @@ void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
     assert_true(cs->recursion_count >= 0);
 
     rex::thread::atomic_dec(&cs->lock_count);
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+    if (cs->owning_thread == g_rex_split_main && RexSplitRole() == 1) RexSplitReturned();
+#endif
     return;
   }
 
@@ -527,6 +576,9 @@ void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
     // There were waiters - wake one of them.
     xeKeSetEvent(reinterpret_cast<X_KEVENT*>(cs.host_address()), 1, 0);
   }
+#if defined(__SWITCH__) && defined(REX_SPLIT)
+  rex::split::LockFreed(cs.host_address());
+#endif
 }
 
 struct X_TIME_FIELDS {
@@ -703,12 +755,12 @@ REX_EXPORT(__imp__RtlInitializeCriticalSectionAndSpinCount,
            rex::kernel::xboxkrnl::RtlInitializeCriticalSectionAndSpinCount_entry)
 // Raw (sa2-nx, second CPU round): they need the guest context for the owner id (kernel_critsec_pcr_owner).
 REX_HOOK_RAW(__imp__RtlEnterCriticalSection) {
-  rex::kernel::xboxkrnl::RtlEnterCriticalSection_raw(ctx, base);
+  rex::kernel::xboxkrnl::RtlEnterCriticalSection_raw(ctx, REX_REAL_BASE(base));  // rex/ppc/split.h
 }
 static rex::ppc::detail::PPCFuncRegistrar _ppc_reg___imp__RtlEnterCriticalSection(
     "__imp__RtlEnterCriticalSection", &__imp__RtlEnterCriticalSection);
 REX_HOOK_RAW(__imp__RtlTryEnterCriticalSection) {
-  rex::kernel::xboxkrnl::RtlTryEnterCriticalSection_raw(ctx, base);
+  rex::kernel::xboxkrnl::RtlTryEnterCriticalSection_raw(ctx, REX_REAL_BASE(base));  // rex/ppc/split.h
 }
 static rex::ppc::detail::PPCFuncRegistrar _ppc_reg___imp__RtlTryEnterCriticalSection(
     "__imp__RtlTryEnterCriticalSection", &__imp__RtlTryEnterCriticalSection);

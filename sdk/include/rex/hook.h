@@ -83,8 +83,13 @@
   }
 
 // Export: hook + register in global registry for kernel ordinal lookup.
-#define REX_EXPORT(name, function) \
-  REX_HOOK(name, function)         \
+// fnxf_xiii (2026-12-27): the system works on the first window only (rex/ppc/split.h)
+#define REX_EXPORT(name, function)                                      \
+  extern "C" REX_FUNC(name) {                                           \
+    REX_EXPORT_CENSUS(#name);                                           \
+    REX_SPLIT_EXPORT();                                                 \
+    rex::ppc::HostToGuestFunction<function>(ctx, REX_REAL_BASE(base));  \
+  }                                                                     \
   static rex::ppc::detail::PPCFuncRegistrar _ppc_reg_##name(#name, &name);
 
 #define REX_EXPORT_STUB(name) \
@@ -161,7 +166,7 @@ struct ImportFunction<R(Args...)> {
     PPCContext* parentCtx = ts->context();
 
     auto* ks = rex::system::kernel_state();
-    uint8_t* base = ks->memory()->virtual_membase();
+    uint8_t* base = ts->window ? ts->window : ks->memory()->virtual_membase();  // (window: fnxf_xiii 2026-12-27)
 
     PPCContext ctx{};
     ctx.r1 = parentCtx->r1;

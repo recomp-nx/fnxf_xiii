@@ -387,7 +387,7 @@ def build_codegen_tool(jobs, label='1/4 The code generator (rexglue, a PC progra
         cmd += [a for a in env.pop('REX_HOST_EXTRA', '').split(';') if a]
         run(cmd, env=env)
     env.pop('REX_HOST_EXTRA', None)
-    run(['cmake', '--build', cmake_path(HOST_BUILD), '--target', 'rexglue', '-j', str(jobs)], env=env)
+    run(['cmake', '--build', cmake_path(HOST_BUILD), '--target', 'rexglue', 'nro_pack', '-j', str(jobs)], env=env)
     path = os.path.join(HOST_BIN, 'rexglue' + EXE)
     if not os.path.isfile(path):
         fail('built, but no %s' % path)
@@ -777,7 +777,12 @@ def build_switch(dkp, jobs, configure_only=False, pgo='', opt='', lto=False, por
         warn_profile_layout(profile)
     want += ' ' + profile + (' ' + profile_id if profile_id else '')
     want += ' portable-fp' if portable_fp else ''  # fnxf_xiii (2026-11-01): a change reconfigures
+    want += ' bootstrap=1'  # fnxf_xiii (2026-12-30)
     want += ' uam=' + uam  # fnxf_xiii (2026-11-06): the PC uam (build_host_uam), or none: a change reconfigures
+    # fnxf_xiii (2026-12-30, from mf2_nx): the NRO's icon (app/icon/icon.png, else icon.jpg): a new or removed one configures
+    # again; only the NRO is packed again (sdk/cmake/rexglue_switch.cmake: the NRO's own step, no link).
+    icon = next((n for n in ('icon.png', 'icon.jpg') if os.path.isfile(os.path.join(APP, 'icon', n))), 'none')
+    want += ' icon=' + icon
     if not os.path.isfile(os.path.join(build, 'build.ninja')) or want != old_mode:
         run(['cmake', '-S', cmake_path(APP), '-B', cmake_path(build), '-G', 'Ninja',
              '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_TOOLCHAIN_FILE=' + cmake_path(TOOLCHAIN),
@@ -789,6 +794,7 @@ def build_switch(dkp, jobs, configure_only=False, pgo='', opt='', lto=False, por
              '-DFNXF_XIII_PORTABLE_FP=' + ('ON' if portable_fp else 'OFF'),
              '-DFNXF_XIII_PGO_RUN_DIR=' + pgo_sd,
              '-DFNXF_XIII_UAM=' + (cmake_path(uam) if uam else ''),
+             '-DREXGLUE_NRO_PACK=' + cmake_path(os.path.join(HOST_BIN, 'nro_pack' + EXE)),  # fnxf_xiii (2026-12-30): the bootstrapper
              '-DREX_OUTPUT_DIR=' + cmake_path(sdk_lib)])
         os.makedirs(build, exist_ok=True)
         open(stamp, 'w').write(want + '\n')

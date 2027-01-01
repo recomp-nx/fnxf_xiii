@@ -20,6 +20,8 @@
 
 #include <cstdint>
 
+#include <rex/ppc/split.h>  // fnxf_xiii (2026-12-27): the first window's word; the drawing's copy after
+
 #if defined(__aarch64__) && !defined(REX_GUEST_CAS_LEGACY) && !defined(REX_GUEST_CAS_SEQ_CST) && !defined(REX_NX_CENSUS_ON) && \
     !defined(REX_INTERLOCKED_OFF)
 #define REX_INTERLOCKED 1
@@ -111,7 +113,7 @@ extern "C" unsigned char g_rex_atomic_legacy_barrier;
   do {                                                                                                                  \
     const uint32_t rex_il_ea_ = (EA);                                                                                   \
     const int64_t rex_il_k_ = (int64_t)(K);                                                                             \
-    uint32_t* const rex_il_p_ = reinterpret_cast<uint32_t*>(REX_RAW_ADDR(rex_il_ea_));                                  \
+    uint32_t* const rex_il_p_ = REX_REAL_BASE(reinterpret_cast<uint32_t*>(REX_RAW_ADDR(rex_il_ea_)));                                  \
     CARD(rex_il_ea_);                                                                                                   \
     const rex::ppc::InterlockedPair rex_il_o_ =                                                                         \
         __builtin_constant_p(rex_il_k_) && rex_il_k_ < 0                                                                \
@@ -119,7 +121,7 @@ extern "C" unsigned char g_rex_atomic_legacy_barrier;
                   rex_il_p_, (uint64_t)-rex_il_k_)                                                                      \
             : rex::ppc::InterlockedAddBoth<REX_INTERLOCKED_ACQUIRE_, REX_INTERLOCKED_RELEASE_, false>(                  \
                   rex_il_p_, (uint64_t)rex_il_k_);                                                                      \
-    REX_INTERLOCKED_LEGACY_;                                                                                            \
+    REX_INTERLOCKED_LEGACY_; REX_SPLIT_REFRESH(rex_il_ea_, 4); \
     (RES).u32 = __builtin_bswap32((uint32_t)rex_il_o_.before);                                                          \
     (T).u64 = rex_il_o_.before;                                                                                         \
     (S).u64 = rex_il_o_.sum;                                                                                            \
@@ -130,7 +132,7 @@ extern "C" unsigned char g_rex_atomic_legacy_barrier;
   do {                                                                                                                  \
     const uint32_t rex_il_ea_ = (EA);                                                                                   \
     const int64_t rex_il_k_ = (int64_t)(K);                                                                             \
-    uint32_t* const rex_il_p_ = reinterpret_cast<uint32_t*>(REX_RAW_ADDR(rex_il_ea_));                                  \
+    uint32_t* const rex_il_p_ = REX_REAL_BASE(reinterpret_cast<uint32_t*>(REX_RAW_ADDR(rex_il_ea_)));                                  \
     CARD(rex_il_ea_);                                                                                                   \
     if (__builtin_constant_p(rex_il_k_) && rex_il_k_ < 0)                                                               \
       (RES).u32 = rex::ppc::InterlockedAdd<REX_INTERLOCKED_ACQUIRE_, REX_INTERLOCKED_RELEASE_, true>(            \
@@ -138,7 +140,7 @@ extern "C" unsigned char g_rex_atomic_legacy_barrier;
     else                                                                                                                \
       (RES).u32 = rex::ppc::InterlockedAdd<REX_INTERLOCKED_ACQUIRE_, REX_INTERLOCKED_RELEASE_, false>(           \
           rex_il_p_, (uint32_t)rex_il_k_);                                                                              \
-    REX_INTERLOCKED_LEGACY_;                                                                                            \
+    REX_INTERLOCKED_LEGACY_; REX_SPLIT_REFRESH(rex_il_ea_, 4); \
     (T).u64 = __builtin_bswap32((RES).u32);                                                                             \
     (S).s64 = (T).s64 + rex_il_k_;                                                                                      \
   } while (0)
@@ -147,11 +149,11 @@ extern "C" unsigned char g_rex_atomic_legacy_barrier;
 #define REX_INTERLOCKED_SET(T, RES, EA, V, CARD)                                                                        \
   do {                                                                                                                  \
     const uint32_t rex_il_ea_ = (EA);                                                                                   \
-    uint32_t* const rex_il_p_ = reinterpret_cast<uint32_t*>(REX_RAW_ADDR(rex_il_ea_));                                  \
+    uint32_t* const rex_il_p_ = REX_REAL_BASE(reinterpret_cast<uint32_t*>(REX_RAW_ADDR(rex_il_ea_)));                                  \
     CARD(rex_il_ea_);                                                                                                   \
     (RES).u32 = rex::ppc::InterlockedSet<REX_INTERLOCKED_ACQUIRE_, REX_INTERLOCKED_RELEASE_>(rex_il_p_,                  \
                                                                                 __builtin_bswap32((uint32_t)(V))); \
-    REX_INTERLOCKED_LEGACY_;                                                                                            \
+    REX_INTERLOCKED_LEGACY_; REX_SPLIT_REFRESH(rex_il_ea_, 4); \
     (T).u64 = __builtin_bswap32((RES).u32);                                                                             \
   } while (0)
 // In front of any other lwarx loop: its line, to be written.
